@@ -45,12 +45,6 @@ interface Report {
   Notes: ReconNote[]; Summary: string;
 }
 
-/** The first of the current month. */
-function monthStart(): string {
-  const d = new Date();
-  return apiDate(new Date(d.getFullYear(), d.getMonth(), 1));
-}
-
 const TREATMENT_TONE: Record<string, 'success' | 'info' | 'neutral' | 'warning'> = {
   INCLUSIVE: 'success',
   EXCLUSIVE: 'info',
@@ -113,7 +107,7 @@ function toCsv(report: Report): string {
  */
 export function GstCollectionScreen() {
   const toast = useToast();
-  const [fromDate, setFromDate] = useState(monthStart);
+  const [fromDate, setFromDate] = useState(() => apiDate(new Date()));
   const [toDate, setToDate] = useState(() => apiDate(new Date()));
   const [serviceId, setServiceId] = useState('');
 

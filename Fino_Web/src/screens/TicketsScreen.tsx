@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { LifeBuoy, Plus, MessageSquareReply, Paperclip } from 'lucide-react';
 import { ReportActions, ReportFilterBar, ReportTable, StatRow, type ReportTableColumn, type StatRowItem } from '@/components/report';
 import { apiPost } from '@/lib/apiClient';
@@ -81,7 +80,7 @@ export function TicketsScreen({ def }: CustomScreenProps) {
   const userTypeId = Number(session?.user?.UserTypeID ?? 0);
   const canWorkQueue = runsTheQueue(userTypeId);
 
-  const [fromDate, setFromDate] = useState(apiDate(subDays(new Date(), 90)));
+  const [fromDate, setFromDate] = useState(apiDate(new Date()));
   const [toDate, setToDate] = useState(apiDate(new Date()));
   const [categoryId, setCategoryId] = useState('');
   const [search, setSearch] = useState('');
@@ -167,7 +166,7 @@ export function TicketsScreen({ def }: CustomScreenProps) {
   ];
 
   const resetFilters = () => {
-    setFromDate(apiDate(subDays(new Date(), 90)));
+    setFromDate(apiDate(new Date()));
     setToDate(apiDate(new Date()));
     setCategoryId('');
     setSearch('');

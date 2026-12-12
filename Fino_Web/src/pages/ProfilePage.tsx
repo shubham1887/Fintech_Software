@@ -10,7 +10,7 @@ import { fetchList } from '@/api/list.api';
 import { uploadDocument, imageUrl } from '@/api/catalog.api';
 import { addLinkedProfile, fetchLinkedProfiles, type LinkedProfile } from '@/api/users.api';
 import { useAuth } from '@/features/auth/AuthContext';
-import { roleLabel } from '@/lib/roles';
+import { accountName, accountSubName, roleLabel } from '@/lib/roles';
 import { getField as get } from '@/lib/row';
 import { dateOnly } from '@/lib/format';
 import { cn } from '@/lib/cn';
@@ -307,8 +307,12 @@ export default function ProfilePage() {
 
   if (!user) return null;
 
-  const name = String(get(me ?? {}, 'PersonName') || user.PersonName || user.FirmName || 'User');
   const firm = String(get(me ?? {}, 'FirmName') || user.FirmName || '');
+  const person = String(get(me ?? {}, 'PersonName') || user.PersonName || '');
+  // Same naming rule as the header: firm for an API user, person for the network tiers, "Admin" for the company.
+  const named = { UserTypeID: user.UserTypeID, PersonName: person, FirmName: firm };
+  const name = accountName(named);
+  const subName = accountSubName(named);
   const initials = name.trim().slice(0, 1).toUpperCase() || 'U';
   const roleName = String(get(me ?? {}, 'UserType') || '') || roleLabel(user.UserTypeID, user.UserType);
   const stateName = String(get(me ?? {}, 'StateName') ?? '');
@@ -348,11 +352,13 @@ export default function ProfilePage() {
                   <h2 className="font-display text-lg font-bold text-slate-900">{name}</h2>
                   <Badge tone="brand">{roleName}</Badge>
                 </div>
-                {firm && <p className="mt-0.5 truncate text-sm text-slate-500">{firm}</p>}
+                {subName && <p className="mt-0.5 truncate text-sm text-slate-500">{subName}</p>}
               </div>
               <KycPill state={kycState} ekyc={isEkyc} />
             </div>
           </Card>
+
+          {/* MPIN is managed only from Password & MPIN (/s/AccountSecurity), not from the profile. */}
 
           {/* ---- KYC — the whole verification flow now lives here ----------------- */}
           <KycSection

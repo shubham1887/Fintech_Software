@@ -42,11 +42,21 @@ namespace FintechApp.Controllers
             if (request == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
 
             string ipAddress = IPAddressHelper.GetClientIPAddress(HttpContext);
+            // The sign-in guard (block list, lockout, location, VPN / Tor) - same rules as Auth/login.
+            var loginSecurity = HttpContext.RequestServices.GetRequiredService<FintechApp.Security.ILoginSecurityService>();
+            var attempt = loginSecurity.Describe(HttpContext, request.UserName, request.Device, request.Latitude, request.Longitude, request.DeviceID, "Credential/Login");
+            var guard = await loginSecurity.Check(attempt);
+            if (!guard.Allowed) return ResponseProcess.GetFailResponse(guard.Message);
+
             try
             {
                 var (failMsg, response) = await _credentialService.Login(request, ipAddress);
                 if (!failMsg.Equals(StatusType.Ok, StringComparison.OrdinalIgnoreCase))
+                {
+                    await loginSecurity.RecordFailure(attempt, failMsg);
                     return ResponseProcess.GetFailResponse(failMsg);
+                }
+                await loginSecurity.RecordSuccess(attempt, response?.UserID ?? 0);
                 return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(response)));
             }
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
@@ -65,11 +75,21 @@ namespace FintechApp.Controllers
             if (request == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
 
             string ipAddress = IPAddressHelper.GetClientIPAddress(HttpContext);
+            // The sign-in guard (block list, lockout, location, VPN / Tor) - same rules as Auth/login.
+            var loginSecurity = HttpContext.RequestServices.GetRequiredService<FintechApp.Security.ILoginSecurityService>();
+            var attempt = loginSecurity.Describe(HttpContext, request.UserName, request.Device, request.Latitude, request.Longitude, request.DeviceID, "Credential/VerifyTwoFAatLogin");
+            var guard = await loginSecurity.Check(attempt);
+            if (!guard.Allowed) return ResponseProcess.GetFailResponse(guard.Message);
+
             try
             {
                 var (failMsg, response) = await _credentialService.VerifyTwoFAatLogin(request, ipAddress);
                 if (!failMsg.Equals(StatusType.Ok, StringComparison.OrdinalIgnoreCase))
+                {
+                    await loginSecurity.RecordFailure(attempt, failMsg);
                     return ResponseProcess.GetFailResponse(failMsg);
+                }
+                await loginSecurity.RecordSuccess(attempt, response?.UserID ?? 0);
                 return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(response)));
             }
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
@@ -259,6 +279,28 @@ namespace FintechApp.Controllers
                 string result = await _credentialService.SetMpin(request, keyDataModel.UserID, ipAddress);
                 if (!result.EqualsIgnoreCase(StatusType.Ok)) return ResponseProcess.GetFailResponse(result);
                 return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt("MPIN saved successfully."));
+            }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
+        }
+
+        [HttpPost("SetMpinEnabled")]
+        public async Task<APIResponse> SetMpinEnabled([FromForm] APIRequest apiRequest)
+        {
+            KeyDataModel? keyDataModel; SetMpinEnabledRequest? request;
+            try
+            {
+                keyDataModel = JsonConvert.DeserializeObject<KeyDataModel>(_encryptDecrypt.Decrypt(apiRequest.KeyData));
+                request = JsonConvert.DeserializeObject<SetMpinEnabledRequest>(_encryptDecrypt.Decrypt(apiRequest.Request));
+            }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetFailResponse(Messages.Common.Message.ExceptionOccured); }
+            if (keyDataModel == null || request == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
+            string fail = keyDataModel.IsValidModalState();
+            if (!fail.EqualsIgnoreCase(StatusType.Ok)) return ResponseProcess.GetFailResponse(fail);
+            try
+            {
+                string result = await _credentialService.SetMpinEnabled(request, keyDataModel.UserID);
+                if (!result.EqualsIgnoreCase(StatusType.Ok)) return ResponseProcess.GetFailResponse(result);
+                return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(request.Enable ? "MPIN turned on." : "MPIN turned off."));
             }
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
         }

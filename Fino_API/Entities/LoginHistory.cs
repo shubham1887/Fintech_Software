@@ -49,5 +49,13 @@ namespace FintechApp.Entities
 
         [Column(TypeName = "varchar(32)")]
         public string Longitude { get; set; } = string.Empty;
+
+        /// <summary>The browser / app that signed in, as it described itself. Script 85.</summary>
+        [Column(TypeName = "varchar(500)")]
+        public string UserAgent { get; set; } = string.Empty;
+
+        /// <summary>The device id the client sent (X-Device-Id, or DeviceID on the request). Blank when it sent none.</summary>
+        [Column(TypeName = "varchar(150)")]
+        public string DeviceID { get; set; } = string.Empty;
     }
 }

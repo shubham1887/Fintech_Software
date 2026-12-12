@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Lock, Undo2, Wallet } from 'lucide-react';
+import { AlertTriangle, HandCoins, Lock, Undo2, Wallet } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
 import { getField } from '@/lib/row';
@@ -17,7 +17,6 @@ import { Autocomplete, type AutocompleteOption } from '@/components/ui/Autocompl
 import { pickIcon } from '@/components/layout/iconMap';
 import type { CustomScreenProps } from './registry';
 
-const USER_PAGE = { PageNumber: 1, PageSize: 2000, TakeCount: 2000, SkipCount: 0, ShowDeleted: false };
 
 interface UserWallet {
   walletId: number;
@@ -46,9 +45,10 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
   const [releaseHold, setReleaseHold] = useState(false);
 
   const { data: users = [], isLoading: usersLoading } = useQuery({
-    queryKey: ['user-opts-all'],
+    // Direct downline: funds are pulled back along the same edge they were sent down.
+    queryKey: ['fund-target-opts'],
     staleTime: 300_000,
-    queryFn: () => fetchList('Users/Select', USER_PAGE),
+    queryFn: () => fetchList('Users/SelectFundTargets', {}),
   });
   const userOptions: AutocompleteOption[] = useMemo(
     () => users.map((u) => ({
@@ -92,8 +92,30 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
     }
   }, [wallets, walletId]);
 
+  // The user's outstanding (credit owed to their upline). A reversal takes the matching debt with
+  // the money — the server clears min(owed, amount), see FundService.ReduceOutstandingForReversal —
+  // so the operator sees both what is owed now and what it will be after this reversal. Read from
+  // the same statement the Outstanding screen opens, so the two never show different numbers.
+  const { data: standing, isFetching: standingLoading, isError: standingFailed } = useQuery({
+    queryKey: ['user-outstanding', uid],
+    enabled: uid > 0,
+    queryFn: async () => {
+      const res = await apiPost<Record<string, unknown>>('CashCollection/Statement', {
+        UserID: uid, ParentID: 0, FromDate: '', ToDate: '', SkipCount: 0, TakeCount: 1, IsExcelDownload: false,
+      });
+      if (!res.ok) throw new Error(res.message || 'Could not read the outstanding.');
+      const d = (res.data ?? {}) as Record<string, unknown>;
+      return {
+        outstanding: Number(getField(d, 'CurrentOutstanding') ?? 0) || 0,
+        limit: Number(getField(d, 'MaxOutstanding') ?? 0) || 0,
+      };
+    },
+  });
+
   const wallet = wallets.find((w) => String(w.walletId) === walletId);
   const amountNum = Number(amount) || 0;
+  const owed = standing?.outstanding ?? 0;
+  const debtCleared = Math.min(owed, Math.max(0, amountNum));
   const exceedsBalance = Boolean(wallet) && amountNum > (wallet?.balance ?? 0);
   const needsHold = Boolean(wallet) && !exceedsBalance && amountNum > (wallet?.available ?? 0);
   const holdToRelease = needsHold && wallet ? amountNum - wallet.available : 0;
@@ -111,6 +133,8 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
       toast.success(`${inr(amountNum)} reversed from ${wallet?.name ?? 'the wallet'}.`);
       setAmount(''); setRemark(''); setReleaseHold(false);
       qc.invalidateQueries({ queryKey: ['user-wallets', uid] });
+      qc.invalidateQueries({ queryKey: ['user-outstanding', uid] });
+      qc.invalidateQueries({ queryKey: ['outstanding-report'] });
       qc.invalidateQueries({ queryKey: ['live-summary'] });
     },
     onError: (e: Error) => toast.error(e.message),
@@ -167,6 +191,17 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
                 <Input label="Reason" value={remark} onChange={(e) => setRemark(e.target.value)} hint="Recorded on the reversal and sent to the user." />
               </div>
 
+              {debtCleared > 0 && !exceedsBalance && (
+                <div className="sm:col-span-2 flex items-start gap-2 rounded-xl border border-brand-500/20 bg-brand-50/60 p-3 text-sm text-slate-700">
+                  <HandCoins className="mt-0.5 size-4 shrink-0 text-brand-600" />
+                  <p>
+                    This user owes <strong>{inr(owed)}</strong> on credit. Reversing {inr(amountNum)} also clears{' '}
+                    <strong>{inr(debtCleared)}</strong> of it — outstanding after this reversal:{' '}
+                    <strong>{inr(owed - debtCleared)}</strong>.
+                  </p>
+                </div>
+              )}
+
               {needsHold && wallet && (
                 <div className="sm:col-span-2 rounded-xl border border-warning-500/30 bg-warning-50 p-3 text-sm text-warning-700">
                   <div className="flex items-start gap-2">
@@ -196,6 +231,46 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
                 </Button>
               </div>
             </form>
+          </CardBody>
+        </Card>
+
+        <div className="space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle>Outstanding</CardTitle>
+            <span className="text-xs text-slate-400">Credit this user owes</span>
+          </CardHeader>
+          <CardBody>
+            {uid === 0 ? (
+              <p className="py-2 text-center text-sm text-slate-400">Pick a user to see their outstanding.</p>
+            ) : standingLoading && !standing ? (
+              <Skeleton className="h-12 rounded" />
+            ) : standingFailed ? (
+              <p className="flex items-center gap-2 text-sm text-warning-700">
+                <AlertTriangle className="size-4 shrink-0" /> The outstanding could not be loaded.
+              </p>
+            ) : (
+              <div className="space-y-2 text-sm">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-slate-500">Outstanding now</span>
+                  <span className={cn('font-display text-lg font-bold tabular-nums', owed > 0 ? 'text-warning-600' : 'text-slate-800')}>
+                    {inr(owed)}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-slate-500">Credit limit</span>
+                  <span className="font-medium tabular-nums text-slate-700">
+                    {(standing?.limit ?? 0) > 0 ? inr(standing?.limit ?? 0) : 'No credit'}
+                  </span>
+                </div>
+                {debtCleared > 0 && !exceedsBalance && (
+                  <div className="flex items-baseline justify-between border-t border-slate-100 pt-2">
+                    <span className="text-slate-500">After this reversal</span>
+                    <span className="font-semibold tabular-nums text-success-600">{inr(owed - debtCleared)}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </CardBody>
         </Card>
 
@@ -245,6 +320,7 @@ export function FundReverseScreen({ def }: CustomScreenProps) {
             )}
           </CardBody>
         </Card>
+        </div>
       </div>
 
       <div className="mt-4 flex items-start gap-2 rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-500">

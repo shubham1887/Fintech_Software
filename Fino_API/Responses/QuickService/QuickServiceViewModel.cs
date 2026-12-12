@@ -17,5 +17,11 @@ namespace FintechApp.Responses.QuickService
         public bool IsLocked { get; set; }
 
         public string LockReason { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Not pinned by the user: picked from what they actually use most (their successful
+        /// transactions of the last 60 days). Shown until they pin their own.
+        /// </summary>
+        public bool IsAuto { get; set; }
     }
 }

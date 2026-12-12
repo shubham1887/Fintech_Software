@@ -31,5 +31,9 @@ namespace FintechApp.Responses.CashCollection
 
         /// <summary>False when cash collection is switched off for the install.</summary>
         public bool FeatureEnabled { get; set; }
+
+        /// <summary>This user has the cash-collection facility (always true unless the
+        /// selected-users-only switch is on and the admin has not picked them).</summary>
+        public bool UserEnabled { get; set; }
     }
 }

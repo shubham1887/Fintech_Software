@@ -16,6 +16,7 @@ import {
   Clock,
   History,
   Landmark,
+  MapPin,
   RefreshCw,
   ScrollText,
   Search,
@@ -37,6 +38,7 @@ import { cn } from '@/lib/cn';
 import { useIsMobileApp } from '@/lib/native';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { DMT_NAME, useDmtEnabled } from '@/lib/dmt';
 
 export default function DashboardPage() {
   const { user } = useAuth();
@@ -44,10 +46,13 @@ export default function DashboardPage() {
 
   const roleId = user?.UserTypeID ?? 0;
 
-  // On a phone every role gets the same app home — balance, today, services, recent activity.
-  // The role-specific desktop dashboards (network tables, provider stock, charts) stay on
-  // desktop, where there is room for them; on mobile they live under the More tab as reports.
-  if (isMobile) return <MobileHomePage />;
+  // On a phone the transacting roles get the app home — balance, services, today, recent
+  // activity. The admin tier does NOT: an operator running the business from the Android app
+  // needs the same dashboard the website shows (wallets, pending fund requests, outstanding, the
+  // day's volume and profit, monthly chart, today's summary, provider stock, network wallets),
+  // and the phone home used to give them a balance card and four shortcuts instead. The admin
+  // and accountant dashboards below are laid out to work at phone width.
+  if (isMobile && !isAdminTier(roleId)) return <MobileHomePage />;
 
   // The accountant gets their own home. They are admin-tier for access, but the admin dashboard
   // leads with Provider Stock and the network wallet balances — every one of which reads zero for
@@ -83,10 +88,13 @@ const QUICK_LINKS: { title: string; to: string; icon: LucideIcon }[] = [
   { title: 'Pending Queue', to: '/s/PendingQueues', icon: Clock },
   { title: 'DMT Report', to: '/s/DMTReport', icon: Send },
   { title: 'Quick Search', to: '/s/Search', icon: Search },
+  { title: 'User Locations', to: '/s/UserLocations', icon: MapPin },
 ];
 
 function AdminDashboard() {
   const { user } = useAuth();
+  const dmtOn = useDmtEnabled();
+  const quickLinks = dmtOn ? QUICK_LINKS : QUICK_LINKS.filter((q) => !DMT_NAME.test(q.title));
   const toast = useToast();
   const [dateStr, setDateStr] = useState(() => apiDate(new Date()));
   const date = useMemo(() => new Date(`${dateStr}T00:00:00`), [dateStr]);
@@ -130,7 +138,7 @@ function AdminDashboard() {
     }
   }
 
-  const { data: summary = [], isLoading: summaryLoading } = useQuery({
+  const { data: allSummary = [], isLoading: summaryLoading } = useQuery({
     queryKey: ['today-summary', user?.UserTypeID, dateStr],
     queryFn: () => getTodaySummary(user?.UserTypeID ?? 0, date),
     refetchInterval: 30_000,
@@ -139,10 +147,13 @@ function AdminDashboard() {
   // Admin has no upline, so only the receivable half applies here.
   const outstanding = useOutstandingPosition(true);
 
-  const adminWallets = data?.AdminWallets ?? [];
+  // DMT wallet off → its rows (wallet tiles, "DMT Wallet Opening/Closing", the DMT gateway's
+  // stock row) leave the dashboard with it.
+  const summary = dmtOn ? allSummary : allSummary.filter((s) => !DMT_NAME.test(s.Type));
+  const adminWallets = (data?.AdminWallets ?? []).filter((w) => dmtOn || !DMT_NAME.test(w.WalletName));
   // Inactive providers are off the stock list: a switched-off gateway's last known balance is
   // not stock the platform can sell from, and a row of it only pads the total.
-  const providerStocks = (data?.ProviderStocks ?? []).filter((p) => p.IsActive);
+  const providerStocks = (data?.ProviderStocks ?? []).filter((p) => p.IsActive && (dmtOn || !DMT_NAME.test(p.ProviderName)));
   const providerRchTotal = providerStocks.reduce((s, p) => s + p.RechargeBalance, 0);
   const providerDmtTotal = providerStocks.reduce((s, p) => s + p.DMTBalance, 0);
   const userTypeBalances = data?.UserTypeBalances ?? [];
@@ -153,6 +164,10 @@ function AdminDashboard() {
   const adminCommissionProfit = data?.AdminCommissionProfit ?? 0;
   const adminSurchargeProfit = data?.AdminSurchargeProfit ?? 0;
   const adminTotalProfit = adminCommissionProfit + adminSurchargeProfit;
+  // Net of GST on both sides — the figure Profit & Loss prints for this date. The total above is
+  // the margin BEFORE GST; the gap is the output tax owed less the input credit earned.
+  const adminNetProfit = data?.AdminNetProfit ?? adminTotalProfit;
+  const adminGstEffect = adminNetProfit - adminTotalProfit;
   const serviceSplit = data?.ServiceSplit ?? [];
 
   const monthly = (data?.MonthlyPerformance ?? []).map((d) => ({
@@ -198,7 +213,7 @@ function AdminDashboard() {
 
       {/* Balances — one flat strip */}
       <Card>
-        <CardBody className="flex flex-wrap items-stretch gap-y-3 divide-x divide-slate-100 p-2">
+        <CardBody className={STAT_STRIP}>
           {adminWallets.map((w) => (
             <Stat key={w.WalletID} label={w.WalletName} value={inr(w.Balance)} loading={isLoading} emphasis />
           ))}
@@ -230,14 +245,14 @@ function AdminDashboard() {
 
       {/* Day performance — one flat strip */}
       <Card>
-        <CardBody className="flex flex-wrap items-stretch gap-y-3 divide-x divide-slate-100 p-2">
+        <CardBody className={STAT_STRIP}>
           <Stat label="Success Volume" value={inr(data?.TotalSuccessAmount)} tone="text-success-600" loading={isLoading} />
           <Stat label="Failed / Refunds" value={inr(data?.TotalFailedAmount)} tone="text-danger-600" loading={isLoading} />
           {/* What the network was PAID and what it was CHARGED — the two figures an operator
               reads against each other. The admin's own margin is the Admin Profit card below. */}
           <Stat label="Commission paid to users" value={inr(data?.TotalUserCommission)} sub={`${num(data?.TotalUserCommissionCount)} transactions`} loading={isLoading} />
           <Stat label="Surcharge from users" value={inr(data?.TotalAdminSurcharge)} loading={isLoading} />
-          <Stat label="Admin Profit" value={inr(adminTotalProfit)} tone={adminTotalProfit < 0 ? 'text-danger-600' : 'text-success-700'} loading={isLoading} />
+          <Stat label="Admin Net Profit" value={inr(adminNetProfit)} sub={`before GST ${inr(adminTotalProfit)}`} tone={adminNetProfit < 0 ? 'text-danger-600' : 'text-success-700'} loading={isLoading} />
           <Stat label="Fund Transfers" value={inr(data?.TransferAmount)} sub={`${num(data?.TransferCount)} transfers + approved requests`} loading={isLoading} />
         </CardBody>
       </Card>
@@ -397,7 +412,7 @@ function AdminDashboard() {
                     <tr className="text-xs text-slate-400">
                       <th className="px-5 py-2 text-left font-medium">Provider</th>
                       <th className="px-3 py-2 text-right font-medium">Recharge</th>
-                      <th className="px-5 py-2 text-right font-medium">DMT</th>
+                      {dmtOn && <th className="px-5 py-2 text-right font-medium">DMT</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -405,7 +420,7 @@ function AdminDashboard() {
                       <tr key={p.ProviderID} className="border-t border-slate-100">
                         <td className="px-5 py-2.5 font-medium text-slate-700">{p.ProviderName}</td>
                         <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{inr(p.RechargeBalance)}</td>
-                        <td className="px-5 py-2.5 text-right tabular-nums text-slate-500">{inr(p.DMTBalance)}</td>
+                        {dmtOn && <td className="px-5 py-2.5 text-right tabular-nums text-slate-500">{inr(p.DMTBalance)}</td>}
                       </tr>
                     ))}
                   </tbody>
@@ -413,7 +428,7 @@ function AdminDashboard() {
                     <tr className="border-t border-slate-200">
                       <td className="px-5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400">Total</td>
                       <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums text-slate-900">{inr(providerRchTotal)}</td>
-                      <td className="px-5 py-2.5 text-right font-semibold tabular-nums text-slate-600">{inr(providerDmtTotal)}</td>
+                      {dmtOn && <td className="px-5 py-2.5 text-right font-semibold tabular-nums text-slate-600">{inr(providerDmtTotal)}</td>}
                     </tr>
                   </tfoot>
                 </table>
@@ -449,15 +464,28 @@ function AdminDashboard() {
                     </span>
                     <span className="font-medium tabular-nums text-slate-800">{inr(adminSurchargeProfit)}</span>
                   </div>
+                  <div className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
+                    <span className="text-slate-600">
+                      Total before GST
+                    </span>
+                    <span className="font-medium tabular-nums text-slate-800">{inr(adminTotalProfit)}</span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-slate-100 py-2.5 text-sm">
+                    <span className="text-slate-600">
+                      GST effect
+                      <span className="ml-1.5 text-xs text-slate-400">output GST owed less input credit</span>
+                    </span>
+                    <span className="font-medium tabular-nums text-slate-800">{inr(adminGstEffect)}</span>
+                  </div>
                   <div className="flex items-center justify-between py-2.5 text-sm">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Total profit</span>
+                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Net profit</span>
                     <span
                       className={cn(
                         'font-display font-bold tabular-nums',
-                        adminTotalProfit < 0 ? 'text-danger-600' : 'text-success-700',
+                        adminNetProfit < 0 ? 'text-danger-600' : 'text-success-700',
                       )}
                     >
-                      {inr(adminTotalProfit)}
+                      {inr(adminNetProfit)}
                     </span>
                   </div>
                 </div>
@@ -501,7 +529,7 @@ function AdminDashboard() {
             </CardHeader>
             <CardBody className="p-2">
               <nav>
-                {QUICK_LINKS.map((q) => (
+                {quickLinks.map((q) => (
                   <Link
                     key={q.to}
                     to={q.to}
@@ -523,6 +551,14 @@ function AdminDashboard() {
   );
 }
 
+/**
+ * The two figure strips. On a desktop they are one flat row split by hairlines; at phone width a
+ * wrapping row of hairline-split tiles leaves a stray divider at the start of every new line, so
+ * there they become a tidy two-column grid instead.
+ */
+const STAT_STRIP =
+  'grid grid-cols-2 gap-x-1 gap-y-3 p-2 sm:flex sm:flex-wrap sm:items-stretch sm:divide-x sm:divide-slate-100';
+
 function Stat({
   label,
   value,
@@ -539,12 +575,12 @@ function Stat({
   loading: boolean;
 }) {
   return (
-    <div className="min-w-[150px] flex-1 px-5 py-2.5">
+    <div className="min-w-0 px-3 py-2 sm:min-w-[150px] sm:flex-1 sm:px-5 sm:py-2.5">
       <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
       {loading ? (
         <Skeleton className="mt-1.5 h-6 w-24" />
       ) : (
-        <p className={cn('mt-1 font-display text-xl font-bold tabular-nums', emphasis ? 'text-brand-700' : 'text-slate-900', tone)}>
+        <p className={cn('mt-1 whitespace-nowrap font-display text-[15px] font-bold tabular-nums sm:text-xl', emphasis ? 'text-brand-700' : 'text-slate-900', tone)}>
           {value}
         </p>
       )}

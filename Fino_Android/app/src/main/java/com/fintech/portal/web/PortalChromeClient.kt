@@ -18,7 +18,8 @@ class PortalChromeClient(
     private val fileChooser: FileChooser,
     private val onProgress: (Int) -> Unit,
     private val onTitle: (String) -> Unit,
-    private val requestPermission: (String, (Boolean) -> Unit) -> Unit
+    private val requestPermission: (String, (Boolean) -> Unit) -> Unit,
+    private val requestLocationPermission: ((Boolean) -> Unit) -> Unit
 ) : WebChromeClient() {
 
     override fun onProgressChanged(view: WebView, newProgress: Int) = onProgress(newProgress)
@@ -57,16 +58,22 @@ class PortalChromeClient(
         }
     }
 
-    /** For AEPS and other location-tagged transactions. */
+    /**
+     * navigator.geolocation — the sign-in position, AEPS and other location-tagged transactions.
+     *
+     * Approximate location is enough: either permission grants it. The request goes through the
+     * fine + coarse pair, because Android 12+ ignores a request for fine location on its own
+     * (no dialog, straight to "denied"), which is what made sign-in refuse with "location is
+     * required" on newer phones however many times the person pressed Allow.
+     */
     override fun onGeolocationPermissionsShowPrompt(
         origin: String,
         callback: GeolocationPermissions.Callback
     ) {
-        val perm = Manifest.permission.ACCESS_FINE_LOCATION
-        if (ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED) {
+        if (com.fintech.portal.location.LocationTracker.hasPermission(activity)) {
             callback.invoke(origin, true, false)
         } else {
-            requestPermission(perm) { granted -> callback.invoke(origin, granted, false) }
+            requestLocationPermission { granted -> activity.runOnUiThread { callback.invoke(origin, granted, false) } }
         }
     }
 

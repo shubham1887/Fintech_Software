@@ -15,12 +15,15 @@ namespace FintechApp.Controllers
     public class UserWalletMasterController : ControllerBase
     {
         private readonly IUserWalletMasterService _service;
+        private readonly IUserServiceAccessService _serviceAccess;
         private readonly EncryptDecrypt _encryptDecrypt;
         private readonly Logger _logger;
 
-        public UserWalletMasterController(IUserWalletMasterService service, IConfiguration configuration)
+        public UserWalletMasterController(IUserWalletMasterService service, IUserServiceAccessService serviceAccess,
+            IConfiguration configuration)
         {
             _service = service;
+            _serviceAccess = serviceAccess;
             _logger = new Logger();
             _encryptDecrypt = new EncryptDecrypt(configuration["Encryption:Key"] ?? string.Empty, configuration["Encryption:IV"] ?? string.Empty);
         }
@@ -45,7 +48,18 @@ namespace FintechApp.Controllers
             if (keyDataModel == null || request == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
             string fail = keyDataModel.IsValidModalState();
             if (!fail.EqualsIgnoreCase(StaticModels.StatusType.Ok)) return ResponseProcess.GetFailResponse(fail);
-            try { var data = await _service.GetByUserID(request.UserID); if (data == null || data.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.NoRecordFound); return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(data))); }
+            try
+            {
+                var data = await _service.GetByUserID(request.UserID);
+                // A user reading their OWN wallets does not get the ones whose every service is Off
+                // for them (same rule as Wallet/Select). Someone reading another user's wallets
+                // (admin reversing funds, an upline) still gets them all.
+                if (data != null && request.UserID == keyDataModel.UserID)
+                {
+                    var hidden = await _serviceAccess.GetHiddenWalletIDs(request.UserID);
+                    if (hidden.Count > 0) data = data.Where(w => !hidden.Contains(w.WalletID)).ToList();
+                }
+                if (data == null || data.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.NoRecordFound); return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(data))); }
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
         }
 

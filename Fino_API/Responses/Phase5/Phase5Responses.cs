@@ -38,6 +38,13 @@ namespace FintechApp.Responses.Phase5
     {
         public string Bucket { get; set; } = string.Empty;
 
+        /// <summary>
+        /// The pairing on this row is already saved (an earlier commit or a manual pair). False on
+        /// a pair the engine has just proposed — the screen auto-commits those, so a match found
+        /// on a reference or an unambiguous amount does not wait for somebody to press a button.
+        /// </summary>
+        public bool IsSaved { get; set; }
+
         // The statement side, or zero/empty when the movement is only in the ledger.
         public int? BankStatementLineID { get; set; }
         public DateTime? BankDate { get; set; }
@@ -83,8 +90,70 @@ namespace FintechApp.Responses.Phase5
         /// "Pending" when it still needs an entry or a category. Empty on matched and ledger-only rows.
         /// </summary>
         public string Resolution { get; set; } = string.Empty;
-        /// <summary>Why — "Fund request #41 from Sharma Traders", "Provider purchase not recorded yet".</summary>
+        /// <summary>Why — "Fund request from Sharma Traders", "Provider purchase not recorded yet".</summary>
         public string ResolutionNote { get; set; } = string.Empty;
+
+        /// <summary>What a person wrote about this row: the reason on a hand-made pairing, or the
+        /// note left when the line was categorised.</summary>
+        public string Note { get; set; } = string.Empty;
+
+        /// <summary>Who saved the pairing, by name. Empty on a pairing the engine has only proposed.</summary>
+        public string MatchedBy { get; set; } = string.Empty;
+        public DateTime? MatchedOn { get; set; }
+    }
+
+    /// <summary>
+    /// The closing summary for the period: what the statement says moved, what the books say
+    /// moved, and each reason the two differ. Every figure is money IN minus money OUT.
+    ///
+    ///   Bank net movement
+    ///   − in bank, not in books
+    ///   + in books, not in bank
+    ///   − amount differences on matched pairs
+    ///   − matched to a book entry dated outside the period
+    ///   = Books net movement (computed)        — against BooksNetMovement, the actual figure.
+    /// </summary>
+    public class BankReconStatement
+    {
+        /// <summary>The statement's balance before its first line in the period, when the file
+        /// carried a running balance.</summary>
+        public decimal? OpeningBalance { get; set; }
+        public decimal? ClosingBalance { get; set; }
+        public decimal TotalCredit { get; set; }
+        public decimal TotalDebit { get; set; }
+        public int CreditCount { get; set; }
+        public int DebitCount { get; set; }
+
+        /// <summary>False when opening + credits − debits does not land on the closing balance —
+        /// lines are missing from the upload, or the period cuts through a statement.</summary>
+        public bool BalanceTies { get; set; } = true;
+
+        public decimal BankNetMovement { get; set; }
+        public decimal NotInBooksIn { get; set; }
+        public decimal NotInBooksOut { get; set; }
+        public decimal NotInBankIn { get; set; }
+        public decimal NotInBankOut { get; set; }
+        public decimal AmountDifferences { get; set; }
+        public decimal MatchedOutsidePeriod { get; set; }
+        public decimal BooksNetMovementComputed { get; set; }
+        public decimal BooksNetMovement { get; set; }
+        public decimal Unexplained { get; set; }
+
+        /// <summary>Matched to a book entry, or explained by the operator's own records / a
+        /// person's decision.</summary>
+        public int SettledCount { get; set; }
+        public decimal SettledIn { get; set; }
+        public decimal SettledOut { get; set; }
+
+        /// <summary>Still needing a person: an unexplained bank line, a book entry the bank has
+        /// not shown, or a pair whose amounts disagree.</summary>
+        public int PendingCount { get; set; }
+        public decimal PendingIn { get; set; }
+        public decimal PendingOut { get; set; }
+
+        /// <summary>How many bank accounts post to this same ledger account. Above 1 the books
+        /// balance is the total of all of them, so it cannot be compared to one statement.</summary>
+        public int AccountsOnLedger { get; set; } = 1;
     }
 
     public class BankReconBucketSummary
@@ -119,6 +188,13 @@ namespace FintechApp.Responses.Phase5
         public decimal LedgerClosingBalance { get; set; }
         public decimal Difference { get; set; }
         public bool Explained { get; set; }
+
+        /// <summary>The closing summary for the period — see <see cref="BankReconStatement"/>.</summary>
+        public BankReconStatement Statement { get; set; } = new();
+
+        /// <summary>The caller may save pairings and decisions. The screen reads this instead of
+        /// guessing from the role, so the two can never disagree.</summary>
+        public bool CanWrite { get; set; }
 
         public List<BankReconBucketSummary> Summary { get; set; } = new();
         public List<BankReconRow> Rows { get; set; } = new();

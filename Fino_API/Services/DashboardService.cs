@@ -20,6 +20,7 @@ namespace FintechApp.Services
         private readonly IWalletMasterRepository _walletMasterRepo;
         private readonly IServiceRepository _serviceRepo;
         private readonly Logger _logger;
+        private readonly IReportAnalyticsService _analytics;
 
         // ServiceID constants (from ServiceMaster table, same as old ServiceCode enum)
         private const int ServiceId_PrePaid = 11;
@@ -50,8 +51,10 @@ namespace FintechApp.Services
             IProviderMasterRepository providerRepo,
             IUserTypeMasterRepository userTypeRepo,
             IWalletMasterRepository walletMasterRepo,
-            IServiceRepository serviceRepo)
+            IServiceRepository serviceRepo,
+            IReportAnalyticsService analytics)
         {
+            _analytics = analytics;
             _txnRepo = txnRepo;
             _fundRepo = fundRepo;
             _complaintRepo = complaintRepo;
@@ -74,19 +77,37 @@ namespace FintechApp.Services
             || userTypeId == UserTypeCode.SupportUser
             || userTypeId == UserTypeCode.Accountant;
 
+        // The SURCHARGE the operator kept on one transaction — the fee the retailer paid, as opposed
+        // to commission the operator earned from the provider — is summed in SQL as
+        // TxnAggregateRow.SurchargeMargin (TransactionMasterRepository.AggregateByServiceStatus):
+        //
+        //   Charge != 0 ? |Charge| : RetailerCommission < 0 ? -RetailerCommission : 0
+        //
+        // Charge is where a surcharge is recorded; on older rows it only appears as a NEGATIVE
+        // retailer commission (the same money expressed on the commission column), so both are
+        // read, Charge first. Magnitude, not sign: a surcharge is income to the operator however
+        // the row stores it. 0 for a transaction that simply paid commission down.
+
         /// <summary>
-        /// The SURCHARGE the operator kept on one transaction — the fee the retailer paid, as
-        /// opposed to commission the operator earned from the provider.
-        ///
-        /// Charge is where a surcharge is recorded; on older rows it only appears as a NEGATIVE
-        /// retailer commission (the same money expressed on the commission column), so both are
-        /// read, Charge first. Magnitude, not sign: a surcharge is income to the operator however
-        /// the row stores it. Returns 0 for a transaction that simply paid commission down.
+        /// The day per service from the SQL aggregate. Groups are taken most-recent-first before the
+        /// sort, which is the order they had when the day's rows (newest first) were grouped here,
+        /// so two services with equal totals still come out in the same order.
         /// </summary>
-        private static decimal SurchargeOf(TransactionMaster t) =>
-            t.Charge != 0m ? Math.Abs(t.Charge)
-            : t.RetailerCommission < 0m ? -t.RetailerCommission
-            : 0m;
+        private static List<ServiceSplitItem> ServiceSplitOf(List<TxnAggregateRow> agg, Func<int, string> nameOf) =>
+            agg.Where(t => t.Status == StatusType.Success || t.Status == StatusType.Failed)
+                .GroupBy(t => t.ServiceID)
+                .OrderByDescending(g => g.Max(t => t.LastDateTime))
+                .Select(g => new ServiceSplitItem
+                {
+                    ServiceID = g.Key,
+                    ServiceName = nameOf(g.Key),
+                    SuccessAmount = g.Where(t => t.Status == StatusType.Success).Sum(t => t.Amount),
+                    FailedAmount = g.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount),
+                    SuccessCount = g.Where(t => t.Status == StatusType.Success).Sum(t => t.Count),
+                    FailedCount = g.Where(t => t.Status == StatusType.Failed).Sum(t => t.Count),
+                })
+                .OrderByDescending(s => s.SuccessAmount + s.FailedAmount)
+                .ToList();
 
         public async Task<(string failureMessage, DashboardViewModel? data)> Select(int userId, string date)
         {
@@ -101,23 +122,33 @@ namespace FintechApp.Services
                 // NOTE: these repos share one scoped DbContext, which cannot run concurrent
                 // operations (EF: "A second operation was started on this context instance").
                 // Await sequentially — do NOT parallelize with Task.WhenAll.
-                var txns = await _txnRepo.GetAll(0, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var allFunds = await _fundRepo.GetAllFundTransactions();
+                // The day's transactions are SUMMED IN SQL per (service, status, r-offer) - a busy
+                // day is millions of rows and this screen only shows totals. Every figure below is
+                // the same sum it was when the rows were loaded and added up here.
+                var agg = await _txnRepo.AggregateByServiceStatus(TxnScope.All, dateStart, dateEnd);
+                var dayFunds = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
                 var allComplaints = await _complaintRepo.GetAll();
                 var allDocs = await _docRepo.GetAll();
 
-                var success = txns.Where(t => t.Status == StatusType.Success).ToList();
-                var failed = txns.Where(t => t.Status == StatusType.Failed).ToList();
+                var success = agg.Where(t => t.Status == StatusType.Success).ToList();
+                var failed = agg.Where(t => t.Status == StatusType.Failed).ToList();
                 var rofferSuccess = success.Where(t => t.IsROffer).ToList();
-                // Surcharge the operator kept today. Held once: it is both reported on its own and
-                // subtracted from the net to leave the commission margin.
-                decimal surchargeMargin = success.Sum(SurchargeOf);
+                // Surcharge the operator kept today (SurchargeOf, summed in SQL). Held once: it is
+                // both reported on its own and subtracted from the net to leave the commission margin.
+                decimal surchargeMargin = success.Sum(t => t.SurchargeMargin);
+                // The same day's profit NET of GST on both sides - what Profit & Loss prints for
+                // this date. The commission/surcharge split below is the margin before GST. This one
+                // is still per transaction (each is rounded on its own), so it reads the day's
+                // successful rows - only the columns the calculation uses.
+                var successForProfit = await _txnRepo.GetSuccessForNetProfit(dateStart, dateEnd);
+                var netByTxn = await _analytics.NetProfitPerTransaction(successForProfit, dateStart);
+                decimal adminNetProfit = Math.Round(netByTxn.Values.Sum(), 2);
 
                 // A user's own wallet-to-wallet move (AEPS → Recharge) is written to this table
                 // with the same user on both sides; it is their money changing pocket, not a fund
                 // movement, and it must never be counted here.
-                var fundsForDate = allFunds
-                    .Where(f => f.TransactionDOC.Date == dateStart && f.SenderID != f.ReceiverID)
+                var fundsForDate = dayFunds
+                    .Where(f => f.SenderID != f.ReceiverID)
                     .ToList();
                 // Fund transfers = what the operator sent down directly + the requests it approved
                 // (both land here as DIRECT_TRANSFER / REQUEST_TRANSFER with the admin as sender).
@@ -217,34 +248,21 @@ namespace FintechApp.Services
                 // do NOT assume the old FinovativeAPI fixed ids).
                 var services = await _serviceRepo.GetAllServices();
                 var svcNameById = services.ToDictionary(s => s.ServiceID, s => s.Name);
-                var serviceSplit = txns
-                    .Where(t => t.Status == StatusType.Success || t.Status == StatusType.Failed)
-                    .GroupBy(t => t.ServiceID)
-                    .Select(g => new ServiceSplitItem
-                    {
-                        ServiceID = g.Key,
-                        ServiceName = svcNameById.TryGetValue(g.Key, out var n) ? n : $"Service {g.Key}",
-                        SuccessAmount = g.Where(t => t.Status == StatusType.Success).Sum(t => t.Amount),
-                        FailedAmount = g.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount),
-                        SuccessCount = g.Count(t => t.Status == StatusType.Success),
-                        FailedCount = g.Count(t => t.Status == StatusType.Failed),
-                    })
-                    .OrderByDescending(s => s.SuccessAmount + s.FailedAmount)
-                    .ToList();
+                var serviceSplit = ServiceSplitOf(agg, id => svcNameById.TryGetValue(id, out var n) ? n : $"Service {id}");
 
                 // Monthly Performance: day-wise successful volume, selected month vs the previous
-                // month. One range query, grouped in memory.
+                // month. Summed per day in SQL over the two months.
                 DateTime curMonthStart = new DateTime(dateStart.Year, dateStart.Month, 1);
                 DateTime lastMonthStart = curMonthStart.AddMonths(-1);
                 DateTime curMonthEnd = curMonthStart.AddMonths(1).AddTicks(-1);
-                var monthTxns = await _txnRepo.GetAll(0, StatusType.Success, string.Empty, lastMonthStart, curMonthEnd, 1, int.MaxValue);
+                var monthDays = await _txnRepo.SuccessAmountByDay(lastMonthStart, curMonthEnd);
                 int daysInChart = Math.Max(
                     DateTime.DaysInMonth(curMonthStart.Year, curMonthStart.Month),
                     DateTime.DaysInMonth(lastMonthStart.Year, lastMonthStart.Month));
-                var curByDay = monthTxns.Where(t => t.DateTime >= curMonthStart)
-                    .GroupBy(t => t.DateTime.Day).ToDictionary(g => g.Key, g => g.Sum(t => t.Amount));
-                var lastByDay = monthTxns.Where(t => t.DateTime < curMonthStart)
-                    .GroupBy(t => t.DateTime.Day).ToDictionary(g => g.Key, g => g.Sum(t => t.Amount));
+                var curByDay = monthDays.Where(d => d.Year == curMonthStart.Year && d.Month == curMonthStart.Month)
+                    .GroupBy(d => d.Day).ToDictionary(g => g.Key, g => g.Sum(d => d.Amount));
+                var lastByDay = monthDays.Where(d => d.Year == lastMonthStart.Year && d.Month == lastMonthStart.Month)
+                    .GroupBy(d => d.Day).ToDictionary(g => g.Key, g => g.Sum(d => d.Amount));
                 var monthlyPerformance = Enumerable.Range(1, daysInChart)
                     .Select(d => new DayPerfItem
                     {
@@ -286,10 +304,8 @@ namespace FintechApp.Services
                     // What the network was PAID on the day: every positive commission credited to
                     // a retailer, distributor or super-distributor. (A negative retailer figure is
                     // a surcharge, counted above, not a payout.)
-                    TotalUserCommission = success.Sum(t =>
-                        Math.Max(0m, t.RetailerCommission) + Math.Max(0m, t.DistributerCommission) + Math.Max(0m, t.SuperDistributerCommission)),
-                    TotalUserCommissionCount = success.Count(t =>
-                        t.RetailerCommission > 0m || t.DistributerCommission > 0m || t.SuperDistributerCommission > 0m),
+                    TotalUserCommission = success.Sum(t => t.PaidDownline),
+                    TotalUserCommissionCount = success.Sum(t => t.PaidCount),
                     // Admin profit, split by WHERE THE MONEY CAME FROM — the operator's two income
                     // streams, which is what "surcharge and commission profit, separately" asks for.
                     //
@@ -308,6 +324,7 @@ namespace FintechApp.Services
                     // said "surcharge" while the figure was mostly margin.
                     AdminSurchargeProfit = surchargeMargin,
                     AdminCommissionProfit = success.Sum(t => t.AdminCommission) - surchargeMargin,
+                    AdminNetProfit = adminNetProfit,
 
                     RofferTotal = rofferTotal,
                     RofferComm = rofferComm,
@@ -348,13 +365,12 @@ namespace FintechApp.Services
                 DateTime dateEnd = dateStart.AddDays(1).AddTicks(-1);
 
                 // Shared scoped DbContext — await sequentially (no concurrent EF operations).
-                var txns = await _txnRepo.GetAll(userId, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var allFunds = await _fundRepo.GetAllFundTransactions();
+                // Summed in SQL (see Select). Shared scoped DbContext — await sequentially.
+                var agg = await _txnRepo.AggregateByServiceStatus(TxnScope.OwnOf(userId), dateStart, dateEnd);
+                var fundsForDate = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
 
-                var success = txns.Where(t => t.Status == StatusType.Success).ToList();
-                var failed = txns.Where(t => t.Status == StatusType.Failed).ToList();
-
-                var fundsForDate = allFunds.Where(f => f.TransactionDOC.Date == dateStart).ToList();
+                var success = agg.Where(t => t.Status == StatusType.Success).ToList();
+                var failed = agg.Where(t => t.Status == StatusType.Failed).ToList();
 
                 var received = fundsForDate.Where(f => f.ReceiverID == userId &&
                     (f.Through == Through_RequestTransfer || f.Through == Through_DirectTransfer)).ToList();
@@ -370,6 +386,11 @@ namespace FintechApp.Services
                     TotalCommission = success.Sum(t => t.RetailerCommission),
                     Surcharge = success.Sum(t => t.Charge),
                 };
+
+                // The retailer's own day per service, the same split the distributor dashboard
+                // shows for the network, so the counter sees which services carried the day.
+                var svcNames = (await _serviceRepo.GetAllServices()).ToDictionary(s => s.ServiceID, s => s.Name);
+                vm.ServiceSplit = ServiceSplitOf(agg, id => svcNames.TryGetValue(id, out var n) ? n : "Other");
 
                 return (StatusType.Ok, vm);
             }
@@ -396,18 +417,14 @@ namespace FintechApp.Services
                 var me = await _userRepo.GetUserById(userId);
                 bool isSuper = (me?.UserTypeID ?? 0) == UserTypeCode.SuperDistributor;
 
-                // All of the day's transactions, then scope to this user's network.
-                var allTxns = await _txnRepo.GetAll(0, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var txns = allTxns
-                    .Where(t => isSuper ? t.SuperDistributerUserID == userId : t.DistributerUserID == userId)
-                    .ToList();
+                // The day's transactions of this user's network, scoped and summed in SQL (this used
+                // to load EVERY transaction of the day, everyone's, and filter here).
+                var network = TxnScope.NetworkOf(userId, isSuper);
+                var agg = await _txnRepo.AggregateByServiceStatus(network, dateStart, dateEnd);
+                var fundsForDate = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
 
-                var allFunds = await _fundRepo.GetAllFundTransactions();
-
-                var success = txns.Where(t => t.Status == StatusType.Success).ToList();
-                var failed = txns.Where(t => t.Status == StatusType.Failed).ToList();
-
-                var fundsForDate = allFunds.Where(f => f.TransactionDOC.Date == dateStart).ToList();
+                var success = agg.Where(t => t.Status == StatusType.Success).ToList();
+                var failed = agg.Where(t => t.Status == StatusType.Failed).ToList();
 
                 // Funds sent out (transfer to downline under this distributor)
                 var sent = fundsForDate.Where(f => f.SenderID == userId &&
@@ -421,20 +438,7 @@ namespace FintechApp.Services
                 // Service-wise split for this network's day volume.
                 var services = await _serviceRepo.GetAllServices();
                 var svcNameById = services.ToDictionary(s => s.ServiceID, s => s.Name);
-                var serviceSplit = txns
-                    .Where(t => t.Status == StatusType.Success || t.Status == StatusType.Failed)
-                    .GroupBy(t => t.ServiceID)
-                    .Select(g => new ServiceSplitItem
-                    {
-                        ServiceID = g.Key,
-                        ServiceName = svcNameById.TryGetValue(g.Key, out var n) ? n : $"Service {g.Key}",
-                        SuccessAmount = g.Where(t => t.Status == StatusType.Success).Sum(t => t.Amount),
-                        FailedAmount = g.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount),
-                        SuccessCount = g.Count(t => t.Status == StatusType.Success),
-                        FailedCount = g.Count(t => t.Status == StatusType.Failed),
-                    })
-                    .OrderByDescending(s => s.SuccessAmount + s.FailedAmount)
-                    .ToList();
+                var serviceSplit = ServiceSplitOf(agg, id => svcNameById.TryGetValue(id, out var n) ? n : $"Service {id}");
 
                 // Direct downline (retailers under a distributor, distributors under a super-distributor):
                 // wallet float + the day's sale each (indexed by the transacting user = t.UserID).
@@ -448,16 +452,16 @@ namespace FintechApp.Services
                 // children are distributors (who don't transact directly), so attribute each distributor's
                 // whole sub-network via DistributerUserID; a distributor's children are retailers, who
                 // transact directly, so key by the transacting UserID. Both stay within the network-scoped
-                // txn set, so the downline totals reconcile with Network Sale.
-                var txnByChild = txns
-                    .GroupBy(t => isSuper ? t.DistributerUserID : t.UserID)
+                // txn set, so the downline totals reconcile with Network Sale. Summed in SQL per child.
+                var txnByChild = (await _txnRepo.AggregateByChild(network, isSuper, dateStart, dateEnd))
+                    .GroupBy(t => t.ChildID)
                     .ToDictionary(g => g.Key, g => g.ToList());
 
                 var downline = children
                     .Select(c =>
                     {
                         txnByChild.TryGetValue(c.UserMasterID, out var childTxns);
-                        childTxns ??= new List<TransactionMaster>();
+                        childTxns ??= new List<TxnChildAggregateRow>();
                         return new DownlineSummaryItem
                         {
                             UserID = c.UserMasterID,
@@ -470,7 +474,7 @@ namespace FintechApp.Services
                             WalletBalance = walletByUser.TryGetValue(c.UserMasterID, out var bal) ? bal : 0,
                             SuccessAmount = childTxns.Where(t => t.Status == StatusType.Success).Sum(t => t.Amount),
                             FailedAmount = childTxns.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount),
-                            SuccessCount = childTxns.Count(t => t.Status == StatusType.Success),
+                            SuccessCount = childTxns.Where(t => t.Status == StatusType.Success).Sum(t => t.Count),
                         };
                     })
                     .OrderByDescending(d => d.SuccessAmount)

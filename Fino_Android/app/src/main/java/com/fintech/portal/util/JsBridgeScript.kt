@@ -124,6 +124,20 @@ object JsBridgeScript {
     pushAvailable: function () { try { return !!B.pushAvailable(); } catch (e) { return false; } },
     requestPushToken: function () { try { B.requestPushToken(); } catch (e) {} },
 
+    /**
+     * Location. `location()` is instant (what the phone already holds); `requestLocation()`
+     * takes a fresh fix and resolves with it. Both answer
+     * { ok, status: 'ok'|'denied'|'off'|'unavailable', latitude, longitude, accuracy, time, mock }.
+     * A fresh fix also arrives on its own every few minutes as the `native:location` event.
+     */
+    location: function () { try { return parse(B.getLocation()); } catch (e) { return { ok: false, status: 'unavailable' }; } },
+    requestLocation: function () {
+      return once('location', function () { B.requestLocation(); });
+    },
+
+    /** Re-read the server's version.json now; a newer build puts the update screen up. */
+    checkForUpdate: function () { try { B.checkForUpdate(); } catch (e) {} },
+
     biometricAvailable: function () { return !!B.biometricAvailable(); },
     biometric: function (title, subtitle) {
       return once('biometric', function () {

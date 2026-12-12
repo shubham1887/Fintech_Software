@@ -70,5 +70,8 @@ namespace FintechApp.Interfaces.Repositories
         /// has configured it, so the default applies").
         /// </remarks>
         Task<int> SetMaxOutstanding(int userID, decimal maxOutstanding, bool hasExplicitLimit);
+
+        /// <summary>Grants or withdraws this user's cash-collection access, and nothing else.</summary>
+        Task<int> SetCashCollectionEnabled(int userID, bool enabled);
     }
 }

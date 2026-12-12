@@ -30,6 +30,10 @@ interface ToggleDef {
   hasValue?: boolean;
   valueLabel?: string;
   valuePrefix?: string;
+  /** Example shown in the empty value box. */
+  valuePlaceholder?: string;
+  /** One line under the value box: what the number means. */
+  valueHint?: string;
 }
 
 const FEATURE_TOGGLES: ToggleDef[] = [
@@ -39,12 +43,19 @@ const FEATURE_TOGGLES: ToggleDef[] = [
     description: 'Require OTP verification when a retailer adds a DMT beneficiary.',
   },
   {
+    key: 'IsSenderOTP',
+    label: 'Sender OTP (DMT)',
+    description: 'On → when a new DMT sender is added, an OTP is sent to the sender\'s mobile and must be entered before the beneficiaries open. A sender already registered goes straight to the beneficiary list. Off → a new sender is registered and usable at once, with no OTP.',
+  },
+  {
     key: 'ShowLimitInDMT',
     label: 'DMT — max per transfer',
     description: 'Show and enforce a maximum amount per DMT money transfer.',
     hasValue: true,
     valueLabel: 'Limit',
     valuePrefix: '₹',
+    valuePlaceholder: 'e.g. 25000',
+    valueHint: 'Max ₹ per transfer',
   },
   {
     key: 'eVerification',
@@ -73,6 +84,8 @@ const FEATURE_TOGGLES: ToggleDef[] = [
     hasValue: true,
     valueLabel: 'Minimum',
     valuePrefix: '₹',
+    valuePlaceholder: 'e.g. 100',
+    valueHint: 'Lowest ₹ allowed',
   },
   {
     key: 'FundMaxAmount',
@@ -81,6 +94,8 @@ const FEATURE_TOGGLES: ToggleDef[] = [
     hasValue: true,
     valueLabel: 'Maximum',
     valuePrefix: '₹',
+    valuePlaceholder: 'e.g. 200000',
+    valueHint: 'Highest ₹ allowed',
   },
   // The TDS master switch. It belongs here rather than on the TDS screen for two reasons: it is
   // a platform-wide feature switch like the others, and turning it ON starts taking real money
@@ -110,6 +125,14 @@ const FEATURE_TOGGLES: ToggleDef[] = [
       + 'visible and collectable either way. A user can only take credit up to the limit set per '
       + 'account on Funds → Outstanding; a limit of zero hides the Credit mode from them entirely.',
   },
+  {
+    key: 'CashCollectionSelectedUsersOnly',
+    label: 'Cash collection — selected users only',
+    description:
+      'On → only the users you switch on under Funds → Outstanding (the "Cash collection" column) may take '
+      + 'or give funds on credit, and their fund screens list only their direct downline. Off → every user '
+      + 'has cash collection, as before.',
+  },
   // The default credit limit. An amount row rather than a plain switch, like the two Fund bounds
   // above it — and it sits right after the cash-collection switch because it is meaningless
   // without it.
@@ -133,7 +156,7 @@ const FEATURE_TOGGLES: ToggleDef[] = [
   {
     key: 'IsMpinEnabled',
     label: 'Require MPIN',
-    description: 'On → every user must set a 4–6 digit MPIN and enter it when they open the app (and on sensitive actions). Off → the MPIN is optional; a user can still turn it on for themselves from Account security.',
+    description: 'On → every user must set a 4–6 digit MPIN and enter it when they open the app and on every transaction (recharge, bill pay, DMT, payout, fund transfer, cash collection). Off → nobody is asked; a user can still turn it on for themself from Account security, and then it is mandatory for that user only.',
   },
 ];
 
@@ -278,7 +301,9 @@ export function KeySettingScreen() {
                         min="0"
                         disabled={!d.on}
                         value={d.value}
-                        placeholder="0"
+                        label={def.valueLabel}
+                        placeholder={def.valuePlaceholder ?? 'Enter amount'}
+                        hint={d.on ? def.valueHint : 'Switch on to set a value'}
                         leftIcon={<span className="text-sm text-slate-400">{def.valuePrefix ?? ''}</span>}
                         onChange={(e) => setDraft(def.key, { value: e.target.value })}
                       />

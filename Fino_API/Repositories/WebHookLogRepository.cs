@@ -10,34 +10,29 @@ namespace FintechApp.Repositories
     public class WebHookLogRepository : IWebHookLogRepository
     {
         private readonly ApplicationDbContext _context;
-        private readonly MemoryCacheProcessing<List<WebHookLog>> _listCache;
 
-        public WebHookLogRepository(ApplicationDbContext context, MemoryCacheProcessing<List<WebHookLog>> listCache)
+        public WebHookLogRepository(ApplicationDbContext context)
         {
             _context = context;
-            _listCache = listCache;
         }
+
+        private IQueryable<WebHookLog> Query() =>
+            _context.WebHookLogs.AsNoTracking().Where(x => !x.IsDeleted);
 
         public async Task<List<WebHookLog>> GetAll()
         {
-            return _listCache.GetOrCreate(CacheKeys.AllWebHookLogs, () =>
-                _context.WebHookLogs.AsNoTracking()
-                    .Where(x => !x.IsDeleted)
-                    .ToList()
-            ) ?? new List<WebHookLog>();
+            return await Query().ToListAsync();
         }
 
         public async Task<WebHookLog?> GetByID(int id)
         {
-            var list = await GetAll();
-            return list.FirstOrDefault(x => x.WebHookLogID == id);
+            return await Query().FirstOrDefaultAsync(x => x.WebHookLogID == id);
         }
 
         public async Task<int> Insert(WebHookLog entity)
         {
             await _context.WebHookLogs.AddAsync(entity);
             int result = await _context.SaveChangesAsync();
-            if (result > 0) _listCache.Remove(CacheKeys.AllWebHookLogs);
             return result;
         }
 
@@ -45,7 +40,6 @@ namespace FintechApp.Repositories
         {
             _context.WebHookLogs.Update(entity);
             int result = await _context.SaveChangesAsync();
-            if (result > 0) _listCache.Remove(CacheKeys.AllWebHookLogs);
             return result;
         }
 
@@ -56,7 +50,6 @@ namespace FintechApp.Repositories
             entity.IsDeleted = true;
             entity.UpdatedateTime = DateTime.UtcNow;
             int result = await _context.SaveChangesAsync();
-            if (result > 0) _listCache.Remove(CacheKeys.AllWebHookLogs);
             return result;
         }
     }

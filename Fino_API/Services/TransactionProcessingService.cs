@@ -24,6 +24,8 @@ namespace FintechApp.Services
         private readonly IProviderCallBackLogRepository _callbackLogRepository;
         private readonly ICallbackDispatchService _callbackDispatch;
         private readonly IComplaintMasterRepository _complaintRepository;
+        private readonly IProviderGatewayService _gateway;
+        private readonly IProviderRequestResponseLogRepository _providerLogRepository;
         private readonly Logger _fileLogger = new();
 
         public TransactionProcessingService(
@@ -34,8 +36,12 @@ namespace FintechApp.Services
             FintechApp.Interfaces.Providers.ITransactionProviderClient provider,
             IProviderCallBackLogRepository callbackLogRepository,
             ICallbackDispatchService callbackDispatch,
-            IComplaintMasterRepository complaintRepository)
+            IComplaintMasterRepository complaintRepository,
+            IProviderGatewayService gateway,
+            IProviderRequestResponseLogRepository providerLogRepository)
         {
+            _gateway = gateway;
+            _providerLogRepository = providerLogRepository;
             _complaintRepository = complaintRepository;
             _transactionRepository = transactionRepository;
             _manualUpdateRepository = manualUpdateRepository;
@@ -294,30 +300,25 @@ namespace FintechApp.Services
             if (!string.IsNullOrEmpty(request.FromDate) && DateTime.TryParse(request.FromDate, out var fd)) fromDate = fd.Date;
             if (!string.IsNullOrEmpty(request.ToDate) && DateTime.TryParse(request.ToDate, out var td)) toDate = td.Date.AddDays(1).AddSeconds(-1);
 
-            var all = await _transactionRepository.GetAll(0, string.Empty, request.ServiceType, fromDate, toDate, 1, int.MaxValue);
+            // Counted per provider IN SQL (SUCCESS / FAILED / PENDING / REFUND, compared exactly as
+            // written). request.ServiceType never narrowed this: GetAll ignores it. Providers come out
+            // most-recently-used first, the order grouping the newest-first rows used to give.
+            var perProvider = await _transactionRepository.AggregateByProvider(fromDate, toDate);
 
-            var grouped = all.GroupBy(t => t.ProviderID).Select(g =>
-            {
-                var total = g.Count();
-                var success = g.Count(t => t.Status == StatusSuccess);
-                var failed = g.Count(t => t.Status == StatusFailure);
-                var pending = g.Count(t => t.Status == StatusPending);
-                var refund = g.Count(t => t.Status == StatusRefund);
-                var totalAmt = g.Sum(t => t.Amount);
-                var successAmt = g.Where(t => t.Status == StatusSuccess).Sum(t => t.Amount);
-                return new ProviderWisePerformanceViewModel
+            var grouped = perProvider
+                .OrderByDescending(p => p.LastDateTime)
+                .Select(p => new ProviderWisePerformanceViewModel
                 {
-                    ProviderID = g.Key,
-                    TotalCount = total,
-                    SuccessCount = success,
-                    FailureCount = failed,
-                    PendingCount = pending,
-                    RefundCount = refund,
-                    TotalAmount = totalAmt,
-                    SuccessAmount = successAmt,
-                    SuccessRate = total > 0 ? Math.Round((double)success / total * 100, 2) : 0
-                };
-            }).ToList();
+                    ProviderID = p.ProviderID,
+                    TotalCount = p.TotalCount,
+                    SuccessCount = p.SuccessCount,
+                    FailureCount = p.FailureCount,
+                    PendingCount = p.PendingCount,
+                    RefundCount = p.RefundCount,
+                    TotalAmount = p.TotalAmount,
+                    SuccessAmount = p.SuccessAmount,
+                    SuccessRate = p.TotalCount > 0 ? Math.Round((double)p.SuccessCount / p.TotalCount * 100, 2) : 0
+                }).ToList();
 
             return (StatusType.Ok, grouped);
         }
@@ -327,21 +328,13 @@ namespace FintechApp.Services
         // Processing-time distribution of successful transactions (seconds → count; 60 = 60+).
         public async Task<List<HourlyPerformanceViewModel>> HourlyPerformance()
         {
-            var all = await _transactionRepository.GetAll(0, StatusSuccess, string.Empty, null, null, 1, int.MaxValue);
-
-            var buckets = all
-                .Where(t => t.UpdatedateTime > t.DateTime)
-                .Select(t =>
-                {
-                    double secs = Math.Round((t.UpdatedateTime - t.DateTime).TotalSeconds, 0);
-                    return secs > 60 ? 60 : secs;
-                })
-                .GroupBy(s => s)
-                .Select(g => new HourlyPerformanceViewModel { ProcTime = g.Key, Count = g.Count() })
+            // ALL-TIME successful transactions: bucketed in SQL (seconds rounded half-to-even like
+            // Math.Round, capped at 60). This one loaded every successful transaction ever made.
+            var buckets = await _transactionRepository.SuccessProcessingTimeHistogram();
+            return buckets
+                .Select(b => new HourlyPerformanceViewModel { ProcTime = b.ProcTime, Count = b.Count })
                 .OrderBy(x => x.ProcTime)
                 .ToList();
-
-            return buckets;
         }
 
         // Average processing time of successful transactions over the last 12 hours, in 2-hour intervals.
@@ -350,8 +343,9 @@ namespace FintechApp.Services
             DateTime endHour = DateTime.Now.Date.AddHours(DateTime.Now.Hour);
             DateTime start = endHour.AddHours(-12);
 
-            var all = await _transactionRepository.GetAll(0, StatusSuccess, string.Empty, start, endHour, 1, int.MaxValue);
-            return BuildIntervalPerformance(all, start);
+            // Only the two timestamps of each successful row, not whole rows.
+            var timings = await _transactionRepository.GetSuccessTimings(start, endHour);
+            return BuildIntervalPerformance(timings, start);
         }
 
         // Average processing time for a single provider on a given date, in 2-hour intervals.
@@ -363,8 +357,8 @@ namespace FintechApp.Services
             DateTime start = selected.Date;
             DateTime end = start.AddDays(1).AddSeconds(-1);
 
-            var all = await _transactionRepository.GetAll(0, StatusSuccess, string.Empty, start, end, 1, int.MaxValue);
-            var providerTxns = all.Where(t => t.ProviderID == request.ProviderID).ToList();
+            // The provider is filtered in SQL, and only the two timestamps are read.
+            var providerTxns = await _transactionRepository.GetSuccessTimings(start, end, request.ProviderID);
             return BuildIntervalPerformance(providerTxns, start);
         }
 
@@ -559,12 +553,126 @@ namespace FintechApp.Services
             }
             else if (status == StatusFailure && !txn.Status.EqualsIgnoreCase(StatusFailure))
             {
-                await _accountCore.RefundTransaction(txnID,
-                    providerMessage.Length > 0 ? providerMessage : $"{serviceType} provider status: failed", DOCTypeConstants.Recharge);
+                string failMessage = providerMessage.Length > 0 ? providerMessage : $"{serviceType} provider status: failed";
+                // The provider declined a transaction it had first accepted. Before refunding, the
+                // next provider in the switching sequence gets it — exactly as an immediate decline
+                // would have. Not for an admin "shift", which names one provider on purpose.
+                if (forceProviderID <= 0 && txn.Status.EqualsIgnoreCase(StatusPending)
+                    && await TryRerouteToNextProvider(txn, failMessage, ipAddress))
+                    return StatusType.Ok;
+
+                await _accountCore.RefundTransaction(txnID, failMessage, DOCTypeConstants.Recharge);
                 await NotifyApiUser(txn);
             }
 
             return StatusType.Ok;
+        }
+
+        /// <summary>
+        /// Send a PENDING transaction that its provider has now FAILED to the next provider in the
+        /// operator's switching sequence. True = it is no longer the caller's to refund (the next
+        /// provider took it: SUCCESS, PENDING, or held at a manual desk). False = nothing is left
+        /// in the sequence, or it does not apply; the caller refunds as before.
+        ///
+        /// Only transactions dispatched through the switching sequence qualify (recharge and BBPS,
+        /// ProviderRequestID "RCH…"); DMT, payout and AEPS run on rails of their own.
+        ///
+        /// Money: the wallet debit and the chain commissions posted at initiation stand untouched
+        /// — the customer's transaction is the same one. Only the admin's provider income is
+        /// swapped: the declining provider's is reversed, the new provider's credited when it
+        /// accepts. A new ProviderRequestID is issued so a late reply from the declining provider
+        /// can no longer settle this transaction.
+        /// </summary>
+        private async Task<bool> TryRerouteToNextProvider(FintechApp.Entities.TransactionMaster txn, string failMessage, string ipAddress)
+        {
+            bool mutated = false;
+            try
+            {
+                if (txn.ProviderID <= 0 || string.IsNullOrWhiteSpace(txn.ProviderRequestID)
+                    || !txn.ProviderRequestID.StartsWith("RCH", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                await using (await FintechApp.Processing.ConcurrencyControl.AcquireLockAsync(txn.TransactionMasterID, $"reroute:{txn.TransactionMasterID}"))
+                {
+                    // Re-read under the lock: a duplicate callback may have settled or moved it.
+                    var current = await _transactionRepository.GetByID(txn.TransactionMasterID);
+                    if (current == null || !current.Status.EqualsIgnoreCase(StatusPending)
+                        || current.ProviderID != txn.ProviderID)
+                        return false;
+
+                    var tried = await _providerLogRepository.GetProviderIDsForTransaction(current.TransactionMasterID);
+                    tried.Add(current.ProviderID);
+
+                    // Commission the admin funded down the chain at initiation = what was credited
+                    // from the provider minus what the admin kept. Read before it is reversed.
+                    decimal adminFunded = current.ProviderCommission - current.AdminCommission;
+
+                    string newRequestID = $"RCHR{current.UserID}{Guid.NewGuid():N}";
+                    newRequestID = newRequestID.Length > 30 ? newRequestID[..30] : newRequestID;
+
+                    // Reverse the declining provider's income and take its request id away BEFORE
+                    // the call, so nothing it sends later can match this transaction.
+                    mutated = true;
+                    await _accountCore.ReverseAdminOutcomeForReroute(current.TransactionMasterID);
+                    await _transactionRepository.UpdateProviderRequestID(current.TransactionMasterID, newRequestID);
+
+                    var dispatch = await _gateway.DispatchRecharge(new FintechApp.Interfaces.Providers.RechargeDispatchContext
+                    {
+                        TransactionMasterID = current.TransactionMasterID,
+                        OperatorID = current.OperatorID,
+                        ServiceID = current.ServiceID,
+                        ConsumerNumber = current.ConsumerNumber,
+                        Amount = current.Amount,
+                        UserID = current.UserID,
+                        ProviderRequestID = newRequestID,
+                        IPAddress = ipAddress ?? string.Empty,
+                        Param1 = current.Bill_Optional1 ?? string.Empty,
+                        Param2 = current.Bill_Optional2 ?? string.Empty,
+                        Param3 = current.Bill_Optional3 ?? string.Empty,
+                        Circle = current.Circle ?? string.Empty,
+                        ExcludeProviderIDs = tried,
+                    });
+
+                    string status = (dispatch.Status ?? string.Empty).ToUpperInvariant();
+                    if (!dispatch.IsConfigured || dispatch.ProviderID <= 0 || status.StartsWith("FAIL"))
+                    {
+                        _fileLogger.Write($"Txn {current.TransactionMasterID}: provider {current.ProviderID} failed it ({failMessage}); "
+                                          + $"no further provider in the sequence took it ({dispatch.Message}). Refunding.");
+                        return false;
+                    }
+
+                    await _transactionRepository.UpdateProviderReply(current.TransactionMasterID, dispatch.ProviderID,
+                        dispatch.ProviderRefNo, dispatch.RawResponse, dispatch.ProviderOpeningBalance, dispatch.ProviderClosingBalance);
+
+                    decimal providerCommission = dispatch.ProviderCommission ?? 0m;
+                    await _transactionRepository.UpdateCommissionOutcome(current.TransactionMasterID,
+                        providerCommission, providerCommission - adminFunded);
+                    await _accountCore.CreditAdminOutcome(current.TransactionMasterID);
+
+                    string note = $"Re-routed after provider failure ({failMessage}).";
+                    if (status == StatusSuccess)
+                    {
+                        await _accountCore.SuccessTransaction(current.TransactionMasterID, dispatch.ProviderRefNo,
+                            string.IsNullOrWhiteSpace(dispatch.Message) ? note : $"{dispatch.Message} {note}");
+                        await NotifyApiUser(current);
+                    }
+                    else
+                    {
+                        await _transactionRepository.UpdateStatus(current.TransactionMasterID, StatusPending,
+                            dispatch.ProviderRefNo ?? string.Empty,
+                            string.IsNullOrWhiteSpace(dispatch.Message) ? note : $"{dispatch.Message} {note}");
+                    }
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                // Broke before anything changed: nothing was sent, so the caller refunds as before.
+                // Broke half-way: the transaction stays PENDING with the new request id — held,
+                // never refunded on a guess, settled by the next status check or by hand.
+                _fileLogger.Write(ex);
+                return mutated;
+            }
         }
 
         // Provider push callback. Payin (and compatible upstreams) notify us via a GET once a recharge
@@ -629,6 +737,10 @@ namespace FintechApp.Services
                     return "Ignored: transaction already SUCCESS.";
                 if (txn.Status.EqualsIgnoreCase(StatusFailure) || txn.Status.EqualsIgnoreCase(StatusRefund))
                     return $"Ignored: transaction already {txn.Status}.";
+                // Same rule as an immediate decline: the next provider in the switching sequence
+                // gets it before anything is refunded.
+                if (txn.Status.EqualsIgnoreCase(StatusPending) && await TryRerouteToNextProvider(txn, message, ipAddress))
+                    return StatusType.Ok;
                 await _accountCore.RefundTransaction(txn.TransactionMasterID, message, DOCTypeConstants.Recharge);
                 await NotifyApiUser(txn);
                 return StatusType.Ok;

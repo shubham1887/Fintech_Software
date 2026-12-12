@@ -7,6 +7,7 @@ import { useSubscriptionStatus } from '@/features/subscription/useSubscriptionSt
 import { cn } from '@/lib/cn';
 import { pickIcon } from './iconMap';
 import { resolveHref, isActiveHref } from './resolveRoute';
+import { WhatsAppMenuBadge } from '@/features/whatsapp/WhatsAppLauncher';
 import { BrandLockup } from '@/components/ui/BrandMark';
 
 /** True when this node (or any descendant) maps to the currently-open route. */
@@ -183,6 +184,7 @@ function MenuEntry({
     >
       <Icon className={cn('shrink-0', depth === 0 ? 'size-4' : 'size-3.5', 'opacity-90')} />
       <span className="truncate">{node.name}</span>
+      {href === '/s/WhatsApp' && <WhatsAppMenuBadge />}
     </NavLink>
   );
 }

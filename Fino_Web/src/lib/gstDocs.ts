@@ -11,6 +11,12 @@ import { UserTypeCode } from '@/lib/roles';
  * role may press which button.
  */
 
+/** Today as a from/to pair — the default period of every dated screen. */
+export function todayRange(): { from: string; to: string } {
+  const t = apiDate(new Date());
+  return { from: t, to: t };
+}
+
 /** India's financial year runs 1 April to 31 March. */
 export function currentFyRange(today = new Date()): { from: string; to: string; label: string } {
   const y = today.getFullYear();

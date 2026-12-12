@@ -3,6 +3,7 @@ using FintechApp.Data;
 using FintechApp.Helpers;
 using FintechApp.StaticModels;
 using FintechApp.Middleware;
+using FintechApp.Security;
 using FintechApp.Services;
 using FintechApp.Interfaces.Providers;
 using FintechApp.Interfaces.Services;
@@ -12,6 +13,7 @@ using Fino.PlanApi.Extensions;
 using Fino.JaiJuiApi.Extensions;
 using Fino.Pay1Api.Extensions;
 using Fino.NexmintApi.Extensions;
+using Fino.RabiPayApi.Extensions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -39,6 +41,11 @@ builder.Services.AddControllers(options =>
         // Last stop before a reply leaves the server: the admin's message rewrites are applied to
         // the one human-readable field every response carries. See ResponseMessageRewriteFilter.
         options.Filters.Add<FintechApp.Authorization.ResponseMessageRewriteFilter>();
+        // Sign-out, password, role / permission / settings changes and fund approvals are written
+        // to the security audit log from here, so no screen can forget to. See SecurityAuditFilter.
+        options.Filters.Add<FintechApp.Security.SecurityAuditFilter>();
+        // MPIN on every money-moving action for users it is in force for. See MpinGuardFilter.
+        options.Filters.Add<FintechApp.Security.MpinGuardFilter>();
     })
     .AddNewtonsoftJson(options =>
     {
@@ -70,6 +77,11 @@ builder.Services.AddSingleton(typeof(FintechApp.Processing.MemoryCacheProcessing
 // Add HttpClient factory
 builder.Services.AddHttpClient();
 
+// Security layer: response headers, rate limiting, body-size limits, log masking, the security
+// audit log and the sign-in guard (location / VPN-Tor / lockout). Everything is configured under
+// "Security" in appsettings and every value has a default, so a fresh install needs no setup.
+var securityOptions = FintechApp.Security.SecuritySetup.AddFintechSecurity(builder);
+
 // Configure JWT Authentication
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
 var secretKey = jwtSettings["SecretKey"] ?? throw new InvalidOperationException("JWT SecretKey not configured");
@@ -81,17 +93,9 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
-        ValidateIssuer = true,
-        ValidIssuer = jwtSettings["Issuer"],
-        ValidateAudience = true,
-        ValidAudience = jwtSettings["Audience"],
-        ValidateLifetime = true,
-        ClockSkew = TimeSpan.Zero
-    };
+    // Signature + issuer + audience + expiry, HS256 only, small clock allowance. Built in one
+    // place (Security/SecuritySetup.cs) and shared with JwtTokenService.ValidateToken.
+    options.TokenValidationParameters = FintechApp.Security.SecuritySetup.TokenValidation(builder.Configuration);
 
     options.Events = new JwtBearerEvents
     {
@@ -137,7 +141,14 @@ builder.Services.AddCors(options =>
 
         policy.AllowAnyMethod()
               .AllowAnyHeader()
-              .AllowCredentials();
+              .SetPreflightMaxAge(TimeSpan.FromMinutes(10));
+
+        // Credentialed cross-origin calls (cookies, HTTP auth) are allowed only for an explicit
+        // allow-list. With the open "*" policy they are not: the clients authenticate with a
+        // Bearer header and never send credentials, so nothing they do changes, but a page on
+        // some other site can no longer make the browser attach this host's cookies to a call.
+        bool openPolicy = builder.Environment.IsDevelopment() || corsOrigins.Contains("*");
+        if (!openPolicy || builder.Environment.IsDevelopment()) policy.AllowCredentials();
     });
 });
 
@@ -148,6 +159,7 @@ builder.Services.AddSingleton<JwtTokenService>();
 // Register Services
 builder.Services.AddScoped<IMessageService, MessageService>();
 builder.Services.AddScoped<ICredentialService, CredentialService>();
+builder.Services.AddScoped<FintechApp.Services.IMpinGuardService, FintechApp.Services.MpinGuardService>();
 builder.Services.AddScoped<IOTPService, OTPService>();
 // Authenticator-app two-step verification (TOTP). Codes are computed locally, so unlike the SMS
 // OTP path above this needs no gateway and costs nothing per sign-in.
@@ -244,6 +256,9 @@ builder.Services.AddScoped<IRechargeService, RechargeService>();
 // (fail-and-refund) — so a production build never auto-succeeds transfers until a real provider is set up.
 builder.Services.AddScoped<FintechApp.Interfaces.Providers.IJaiJuiGatewayResolver, FintechApp.Providers.JaiJuiGatewayResolver>();
 builder.Services.AddScoped<FintechApp.Interfaces.Providers.INexmintGatewayResolver, FintechApp.Providers.NexmintGatewayResolver>();
+builder.Services.AddScoped<FintechApp.Interfaces.Providers.IRabiPayGatewayResolver, FintechApp.Providers.RabiPayGatewayResolver>();
+// Eko (EPS v3): DMT-Fino / DMT-Levin rail, AePS Fingpay, UPI cash withdrawal, BBPS, utilities.
+builder.Services.AddScoped<FintechApp.Providers.IEkoAccountResolver, FintechApp.Providers.EkoAccountResolver>();
 builder.Services.AddScoped<FintechApp.Providers.SimulationBankTransferProviderClient>();
 builder.Services.AddScoped<FintechApp.Providers.UnconfiguredBankTransferProviderClient>();
 builder.Services.AddScoped<FintechApp.Interfaces.Providers.IBankTransferProviderClient, FintechApp.Providers.DynamicBankTransferProviderClient>();
@@ -263,6 +278,15 @@ builder.Services.AddPay1Api();
 // Every call carries two HS256 JWTs that expire five seconds after they are signed, so the
 // protocol cannot be a URL template either; it lives in the library.
 builder.Services.AddNexmintApi();
+// RabiPay payout / fund transfer (api.rabipay.in) - separate Fino.RabiPayApi library. Same
+// 5-second JWT + encrypted_payload protocol as Nexmint, its own host, credentials and webhook key.
+builder.Services.AddRabiPayApi();
+Fino.EkoApi.Extensions.EkoApiServiceCollectionExtensions.AddEkoApi(builder.Services);
+builder.Services.AddScoped<FintechApp.Services.Eko.IEkoCashInSettler, FintechApp.Services.Eko.EkoCashInSettler>();
+builder.Services.AddScoped<FintechApp.Services.Eko.IEkoDmtService, FintechApp.Services.Eko.EkoDmtService>();
+builder.Services.AddScoped<FintechApp.Services.Eko.IEkoAepsService, FintechApp.Services.Eko.EkoAepsService>();
+builder.Services.AddScoped<FintechApp.Services.Eko.IEkoUpiCashService, FintechApp.Services.Eko.EkoUpiCashService>();
+builder.Services.AddScoped<FintechApp.Services.Eko.IEkoUtilityService, FintechApp.Services.Eko.EkoUtilityService>();
 builder.Services.AddScoped<FintechApp.Interfaces.Providers.ITransactionProviderClient, FintechApp.Providers.DynamicTransactionProviderClient>();
 // Automated settlement sweeps, scheduled by Hangfire (see Helpers/HangfireSetup.cs): the pending
 // RECHARGE and DMT status checks, plus the held-DMT release. The schedule lives in SQL, so one tick
@@ -341,6 +365,12 @@ builder.Services.AddSingleton<IApiUserCallbackQueue, ApiUserCallbackQueue>();
 builder.Services.AddScoped<IApiUserCallbackSender, ApiUserCallbackSender>();
 builder.Services.AddHostedService<ApiUserCallbackBackgroundService>();
 
+// Admin WhatsApp inbox. The host finds the bridge + session folder; the supervisor keeps the
+// bridge running around the clock and moves its messages into SQL. See Services/WhatsApp.
+builder.Services.AddSingleton<FintechApp.Services.WhatsApp.WhatsAppBridgeHost>();
+builder.Services.AddScoped<IWhatsAppInboxService, FintechApp.Services.WhatsApp.WhatsAppInboxService>();
+builder.Services.AddHostedService<FintechApp.Services.WhatsApp.WhatsAppBridgeSupervisor>();
+
 // ── Compiled provider integrations ──────────────────────────────────────────────
 // A provider whose protocol cannot be expressed as a URL template (Pay1 hashes its API key
 // into every request; JaiJui ships its own client) arrives as a sibling project plus ONE
@@ -350,6 +380,12 @@ builder.Services.AddHostedService<ApiUserCallbackBackgroundService>();
 builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.Pay1CodedProvider>();
 builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.JaiJuiCodedProvider>();
 builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.NexmintCodedProvider>();
+builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.RabiPayCodedProvider>();
+// Eko: one adapter per rail, matched on the row name — "Recharge" / "BBPS" / any other Eko row
+// (DMT, AePS) — so each row shows in the right Provider Routing grid.
+builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.EkoRechargeCodedProvider>();
+builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.EkoBbpsCodedProvider>();
+builder.Services.AddScoped<ICodedProvider, FintechApp.Providers.Coded.EkoAccountCodedProvider>();
 builder.Services.AddScoped<ICodedProviderRegistry, FintechApp.Providers.CodedProviderRegistry>();
 
 // ── Inbound provider callbacks: one shared address, /api/Callback/p/{CallbackKey} ──
@@ -358,6 +394,7 @@ builder.Services.AddScoped<ICodedProviderRegistry, FintechApp.Providers.CodedPro
 // its own format goes above GenericProviderCallbackParser, which claims everything that is left.
 builder.Services.AddScoped<IProviderCallbackParser, FintechApp.Services.Callbacks.Pay1CallbackParser>();
 builder.Services.AddScoped<IProviderCallbackParser, FintechApp.Services.Callbacks.NexmintCallbackParser>();
+builder.Services.AddScoped<IProviderCallbackParser, FintechApp.Services.Callbacks.RabiPayCallbackParser>();
 builder.Services.AddScoped<IProviderCallbackParser, FintechApp.Services.Callbacks.GenericProviderCallbackParser>();
 builder.Services.AddScoped<IProviderCallbackRouter, ProviderCallbackRouter>();
 
@@ -862,6 +899,7 @@ builder.Services.AddScoped<IPartyStateService, PartyStateService>();
 // were literals in the code: every invoice path passed "tax inclusive = true", and TDS was worked
 // out and stamped but never withheld from anybody.
 builder.Services.AddScoped<ICommissionTaxResolver, CommissionTaxResolver>();
+builder.Services.AddScoped<IProviderTaxService, ProviderTaxService>();
 builder.Services.AddScoped<ICommissionTaxProfileService, CommissionTaxProfileService>();
 builder.Services.AddScoped<ITdsDeductionService, TdsDeductionService>();
 
@@ -982,6 +1020,11 @@ if (app.Environment.IsDevelopment())
 // when the real cause is the redirect. Trusting X-Forwarded-Proto makes the app see https and
 // stop redirecting. KnownNetworks/Proxies are cleared because the proxy is not on a network
 // this process can enumerate (same host, or a container).
+//
+// X-Forwarded-For is a different matter: believed from anyone, it lets a caller pick its own
+// address. The socket peer is remembered first, and UseTrustedClientIp (below) then settles the
+// client address - forwarded headers count only when the peer is a proxy this install trusts.
+app.UseSocketPeerCapture();
 app.UseForwardedHeaders(new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
 {
     ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
@@ -990,6 +1033,32 @@ app.UseForwardedHeaders(new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
     KnownNetworks = { },
     KnownProxies = { },
 });
+app.UseTrustedClientIp();
+
+// Security response headers (CSP, nosniff, frame options, referrer and permissions policy) and
+// the removal of Server / X-Powered-By, on every response including errors and 429s.
+app.UseSecurityHeaders(securityOptions, corsOrigins, app.Environment.IsDevelopment());
+if (!app.Environment.IsDevelopment() && securityOptions.Headers.Enabled && securityOptions.Headers.Hsts)
+{
+    // Only ever sent on an https response, so a plain-http LAN install is unaffected.
+    app.UseHsts();
+}
+// Any cookie this application ever sets is HttpOnly, SameSite=Strict and (outside development)
+// Secure. It sets none today - sessions are Bearer tokens - so this is the guard rail, not a fix.
+app.UseCookiePolicy(new CookiePolicyOptions
+{
+    HttpOnly = Microsoft.AspNetCore.CookiePolicy.HttpOnlyPolicy.Always,
+    MinimumSameSitePolicy = SameSiteMode.Strict,
+    Secure = app.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always,
+});
+app.UseMaliciousUrlGuard(securityOptions);
+FintechApp.Security.SecuritySetup.WarnOnWeakJwtKey(app.Configuration, app.Logger);
+FintechApp.Security.ViewerMask.Accessor = app.Services.GetRequiredService<IHttpContextAccessor>();
+if (!app.Environment.IsDevelopment() && corsOrigins.Contains("*"))
+{
+    app.Logger.LogWarning("SECURITY: Cors:AllowedOrigins is \"*\" - any website may call this API from a browser. " +
+        "List the panel's own origin(s) instead, e.g. [ \"https://panel.client.com\" ].");
+}
 
 // Use Custom Middleware
 app.UseMiddleware<ExceptionHandlingMiddleware>();
@@ -1064,6 +1133,11 @@ if (servePanel)
 
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Rate limiting, after authentication so the general limit can be per signed-in user rather than
+// per address (a shop's whole staff shares one). Provider callbacks, Hangfire, /health and the
+// signed B2B gateway are exempt - see SecuritySetup.
+app.UseRateLimiter();
 
 // Register the recurring settlement jobs and (in development) mount the job dashboard.
 app.UseFintechHangfire();

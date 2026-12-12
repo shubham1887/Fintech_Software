@@ -17,6 +17,8 @@
         public decimal DMTBalance { get; set; }
         public int ResponseGroupID { get; set; }
         public bool IsRealAPI { get; set; }
+        /// <summary>Manual hold desk: routed transactions are held PENDING, never dispatched.</summary>
+        public bool IsManualHold { get; set; }
         public string LoginID { get; set; } = string.Empty;
         public string Token { get; set; } = string.Empty;
         public string SupportNumber { get; set; } = string.Empty;

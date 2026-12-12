@@ -6,12 +6,14 @@ import { usePushBridge } from '@/lib/push';
 import { useAuth } from '@/features/auth/AuthContext';
 import { cn } from '@/lib/cn';
 import { MpinGate } from '@/features/security/MpinGate';
+import { LocationGuard } from '@/features/location/LocationGuard';
 import { MobileShell } from './MobileShell';
 import { NewsBanner } from './NewsBanner';
 import { Sidebar } from './Sidebar';
 import { SystemDownBanner } from './SystemDownBanner';
 import { Topbar } from './Topbar';
-import { WorkQueueStrip } from './WorkQueueStrip';
+import { WorkQueueBar } from './WorkQueueStrip';
+import { WhatsAppLauncher } from '@/features/whatsapp/WhatsAppLauncher';
 
 export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -44,7 +46,14 @@ export function AppShell() {
 
   // Phone / Android shell get their own layout (bottom tabs + app home), not a squeezed
   // desktop console. Hooks above stay above this early return so the order never changes.
-  if (isMobile) return <MobileShell />;
+  // LocationGuard sits beside both layouts: the signed-in location trail, and the "location
+  // required" cover when the device refuses one.
+  if (isMobile) return (
+    <>
+      <MobileShell />
+      <LocationGuard />
+    </>
+  );
 
   // Vertical keeps a centred, capped column (there is already a sidebar eating the left).
   // Horizontal has no sidebar, so the top-nav spans the whole width and the canvas must match it —
@@ -52,14 +61,10 @@ export function AppShell() {
   const main = (
     <main className="min-h-0 flex-1 overflow-y-auto">
       <div className={cn('px-4 py-6 sm:px-6 lg:px-8', orientation === 'horizontal' ? 'w-full' : 'mx-auto max-w-7xl')}>
-        {/* What is waiting for you, above whatever page you are on. Inside the scroll region
-            rather than pinned to the header: it is a starting point, not a permanent fixture,
-            and pinning it would cost a line of vertical space on every screen forever. */}
-        {/* Above the work queue and on EVERY screen, unlike the news banner: it explains why the
-            thing the reader is about to try will be refused, which is only useful before they
-            try it. */}
+        {/* On EVERY screen, unlike the news banner: it explains why the thing the reader is about
+            to try will be refused, which is only useful before they try it. The work queues live
+            in the toolbar joined to the header (WorkQueueBar), not here. */}
         <SystemDownBanner className="mb-4" />
-        <WorkQueueStrip className="mb-4" />
         {onDashboard && <NewsBanner className="mb-4" />}
         <Outlet />
       </div>
@@ -82,8 +87,11 @@ export function AppShell() {
       <MpinGate>
         <div className="bg-app-canvas flex h-screen flex-col overflow-hidden">
           <Topbar onMenuClick={() => setMobileOpen(true)} />
+          <WorkQueueBar />
           {mobileSidebar}
           {main}
+          <LocationGuard />
+          <WhatsAppLauncher />
         </div>
       </MpinGate>
     );
@@ -99,8 +107,11 @@ export function AppShell() {
         {mobileSidebar}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Topbar onMenuClick={() => setMobileOpen(true)} />
+          <WorkQueueBar />
           {main}
+          <LocationGuard />
         </div>
+        <WhatsAppLauncher />
       </div>
     </MpinGate>
   );

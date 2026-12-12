@@ -55,3 +55,21 @@ export function lockMessage(lockReason: string): string {
     ? 'Your KYC is not approved yet. Complete your KYC from your profile to use this service.'
     : 'This service is locked for your account. Please contact your service provider.';
 }
+
+/**
+ * Services that are NOT sold through the recharge / bill-pay form: each has a screen of its own
+ * (Money Transfer, AEPS, Micro ATM, Payout, Cash Deposit) or is not a counter sale at all (the
+ * payment gateway that tops up a wallet, KYC verification). They have operators in the catalogue,
+ * so without this they showed up as tabs on the recharge page and opened a form that cannot sell
+ * them. The admin's report mapping decides first; the name is the fallback for "auto".
+ */
+const OWN_FLOW_KINDS = new Set(['DMT', 'PAYOUT', 'AEPS', 'MATM', 'CASHDEPOSIT']);
+const OWN_FLOW_NAME =
+  /aeps|micro\s*atm|\bmatm\b|money\s*transfer|\bdmt\b|payout|settlement|cash\s*deposit|payment\s*gateway|\bpg\b|add\s*money|verification|\bkyc\b/i;
+
+export function isRechargeFlowService(name: string, reportKind = ''): boolean {
+  const kind = reportKind.trim().toUpperCase();
+  if (OWN_FLOW_KINDS.has(kind)) return false;
+  if (kind === 'RECHARGE' || kind === 'BBPS') return true;
+  return !OWN_FLOW_NAME.test(name);
+}

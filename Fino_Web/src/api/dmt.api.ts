@@ -68,7 +68,26 @@ export interface BeneficiaryDetail {
   SenderGUID: string;
   BeneficiaryGUID: string;
   SenderMobile: string;
+  /** Activated — OTP done, or no OTP on this rail. Gates Send. */
   IsVerified: boolean;
+  /** Bank account penny-drop verified when added. Absent on an older API. */
+  IsAccountVerified?: boolean;
+  /** This install activates beneficiaries by OTP. Absent on an older API (treated as true). */
+  OtpRequired?: boolean;
+}
+
+/**
+ * What the list shows for a beneficiary:
+ *  - 'otp-pending' — added, OTP not entered yet: cannot be paid, offer Verify.
+ *  - 'verified'    — OTP-activated on a pure-DMT rail, or the account was bank-verified.
+ *  - 'unverified'  — usable (the rail needs no OTP) but nobody checked the account.
+ * On the payout rail every beneficiary is activated at creation, so "activated" alone used to
+ * paint them all Verified — including ones whose account was never checked.
+ */
+export function beneficiaryState(b: BeneficiaryDetail): 'otp-pending' | 'verified' | 'unverified' {
+  if (!b.IsVerified) return 'otp-pending';
+  if (b.IsAccountVerified === undefined) return 'verified'; // older API: keep the old reading
+  return b.IsAccountVerified || b.OtpRequired !== false ? 'verified' : 'unverified';
 }
 
 export function selectBeneficiaries(senderGuid: string) {
@@ -194,8 +213,17 @@ export function moneyTransfer(p: {
   amount: number;
   paymentType: PaymentType;
   remark?: string;
+  /** Pure-DMT rails that hold their own recipient + OTP (Eko): what that rail needs to send. */
+  provider?: { recipientID: string; otp: string; otpRefID: string };
+  latitude?: string;
+  longitude?: string;
 }) {
   return apiPost<TransferResult>('YesBankDMT/MoneyTransfer', {
+    ProviderRecipientID: p.provider?.recipientID ?? '',
+    ProviderOtp: p.provider?.otp ?? '',
+    ProviderOtpRefID: p.provider?.otpRefID ?? '',
+    Latitude: p.latitude ?? '',
+    Longitude: p.longitude ?? '',
     ServiceID: DMT_SERVICE_ID,
     OperatorID: 0,
     Amount: p.amount,

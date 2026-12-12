@@ -174,6 +174,13 @@ namespace FintechApp.Controllers
             var services = await _serviceService.GetServiceDropdown();
             var serviceNames = services.GroupBy(s => s.ServiceID).ToDictionary(g => g.Key, g => g.First().Name);
 
+            // Profit net of GST on both sides, per transaction - the figure Profit & Loss and the
+            // Daybook print. It used to be AdminCommission, the margin BEFORE GST, which the screen
+            // headed "Net Profit" and which overstated it by the tax inside the commission/surcharge.
+            var netByTxn = await _analytics.NetProfitForTransactionIds(
+                txns.Where(x => x.Status == StatusType.Success).Select(x => x.TransactionMasterID).ToList(),
+                toDate ?? DateTime.Today);
+
             // Group by provider + service + operator so the client can render ONE provider row and
             // drill into its per-service / per-operator sale on demand.
             var grouped = txns
@@ -184,9 +191,7 @@ namespace FintechApp.Controllers
                     var failed = g.Where(x => x.Status == StatusType.Failed).ToList();
                     var pending = g.Where(x => x.Status == StatusType.Pending).ToList();
                     decimal successAmount = success.Sum(x => x.Amount);
-                    // AdminProfit is stamped by the recharge pipeline only; the bank-transfer rail
-                    // writes AdminCommission (the same net figure) and leaves AdminProfit at 0.
-                    decimal profit = success.Sum(x => x.AdminProfit != 0m ? x.AdminProfit : x.AdminCommission);
+                    decimal profit = Math.Round(success.Sum(x => netByTxn.TryGetValue(x.TransactionMasterID, out var np) ? np : 0m), 2);
                     return new ProviderDayBookViewModel
                     {
                         ProviderID = g.Key.ProviderID,

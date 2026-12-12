@@ -1,6 +1,7 @@
 import { apiPost } from '@/lib/apiClient';
 import { loadSession } from '@/lib/storage';
 import { UserTypeCode } from '@/lib/roles';
+import { DMT_NAME, isDmtWalletActive } from '@/lib/dmt';
 
 /** Mirrors Fino_API `Responses/Menu/MenuItem.cs` (role-filtered server-side). */
 export interface MenuNode {
@@ -94,8 +95,23 @@ function withInjected(nodes: MenuNode[]): MenuNode[] {
   return extra.length ? [...tree, ...extra] : tree;
 }
 
+/** Drop every DMT entry (by label or URL); a group left empty goes with them. */
+function stripDmt(nodes: MenuNode[]): MenuNode[] {
+  return nodes
+    .filter((n) => !(DMT_NAME.test(n.name) || (n.url && DMT_NAME.test(n.url))))
+    .map((n) => (n.children ? { ...n, children: stripDmt(n.children) } : n))
+    .filter((n) => !n.children || n.children.length > 0);
+}
+
 /** POST api/SidebarMenu/Select — returns the menu for the authenticated role. */
 export async function getMenu(): Promise<MenuNode[]> {
-  const res = await apiPost<{ data: MenuNode[] }>('SidebarMenu/Select', {});
-  return withInjected(stripHidden(res.data?.data ?? []));
+  const [res, dmtOn] = await Promise.all([
+    apiPost<{ data: MenuNode[] }>('SidebarMenu/Select', {}),
+    isDmtWalletActive(),
+  ]);
+  // The server already drops DMT entries while the DMT wallet is off (MenuService); this repeats
+  // it so the web app is right even against an API that predates that rule. Removing the entries
+  // also closes the screens: ScreenHost only opens pages that are in this menu.
+  const tree = stripHidden(res.data?.data ?? []);
+  return withInjected(dmtOn ? tree : stripDmt(tree));
 }

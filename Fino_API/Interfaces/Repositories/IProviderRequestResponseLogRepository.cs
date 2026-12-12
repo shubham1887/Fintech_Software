@@ -9,5 +9,7 @@ namespace FintechApp.Interfaces.Repositories
         Task<int> Insert(ProviderRequestResponseLog entity);
         Task<int> Update(ProviderRequestResponseLog entity);
         Task<int> Delete(int id);
+        /// <summary>Every provider a transaction was sent to (or held at), straight from the table.</summary>
+        Task<HashSet<int>> GetProviderIDsForTransaction(int transactionID);
     }
 }

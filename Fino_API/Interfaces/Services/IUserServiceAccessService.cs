@@ -80,5 +80,11 @@ namespace FintechApp.Interfaces.Services
         /// used directly.
         /// </summary>
         Task<string> EnsureUsable(int userID, int serviceID);
+
+        /// <summary>
+        /// The wallets this user should not be shown: every service that pays from the wallet is
+        /// Off on the user's services grid. Empty for an unrestricted user.
+        /// </summary>
+        Task<HashSet<int>> GetHiddenWalletIDs(int userID);
     }
 }

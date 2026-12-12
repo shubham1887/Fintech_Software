@@ -5,6 +5,7 @@ using FintechApp.Interfaces.Services;
 using FintechApp.Requests.UserAccounting;
 using FintechApp.Responses.UserAccounting;
 using FintechApp.StaticModels;
+using Microsoft.EntityFrameworkCore;
 
 namespace FintechApp.Services
 {
@@ -101,15 +102,16 @@ namespace FintechApp.Services
                 if (users.Count == 0) return (Messages.Common.Message.DataNotFound, null);
 
                 // Day's transactions for this wallet
-                var dayTxns = (await _txnRepo.GetAll(0, string.Empty, string.Empty, dayStart, dayEnd, 1, int.MaxValue))
-                    .Where(t => t.WalletID == walletId && t.DateTime >= dayStart && t.DateTime < dayEnd)
-                    .ToList();
+                // Only this wallet's transactions of the day, and only the page's users - filtered
+                // in SQL rather than loading every transaction of the day.
+                var pageUserIds = users.Select(u => u.UserMasterID).ToList();
+                var dayTxns = await _txnRepo.Query(0, string.Empty, dayStart, dayEnd)
+                    .Where(t => t.WalletID == walletId && t.DateTime < dayEnd && pageUserIds.Contains(t.UserID))
+                    .ToListAsync();
 
-                var fundsAll = await _fundRepo.GetAllFundTransactions();
-                var dayFunds = fundsAll
-                    .Where(f => f.WalletID == walletId &&
-                                f.TransactionDOC >= dayStart && f.TransactionDOC < dayEnd &&
-                                f.Status == StatusType.Success)
+                // The day's fund rows only (same joins as the full table read they replace).
+                var dayFunds = (await _fundRepo.GetByDocRange(dayStart, dayEnd))
+                    .Where(f => f.WalletID == walletId && f.Status == StatusType.Success)
                     .ToList();
 
                 var manualAll = await _manualRepo.GetAll();
@@ -119,9 +121,10 @@ namespace FintechApp.Services
                 // stamps the balance before and after it. They used to be read from
                 // UserBalanceHistory — a table nothing in the running system writes — so Opening was
                 // 0 for every user and, on any past date, Closing was 0 too. That is what made this
-                // report's numbers wrong. One scan of the ledger for this wallet, grouped per user.
-                var walletLedger = (await _ledgerRepo.GetAll())
-                    .Where(e => !e.IsDeleted && e.WalletID == walletId)
+                // report's numbers wrong. Per user on the page, only the rows LedgerBalances.ForDate
+                // reads for this wallet: the day's, plus the nearest one either side - not the
+                // whole ledger table, which this used to load on every request.
+                var walletLedger = (await _ledgerRepo.GetRowsAroundDayForWallet(walletId, pageUserIds, dayStart))
                     .GroupBy(e => e.UserID)
                     .ToDictionary(g => g.Key, g => g.ToList());
 
@@ -226,9 +229,14 @@ namespace FintechApp.Services
             int userID, int walletID, DateTime dayStart, DateTime dayEnd,
             Dictionary<int, TransactionManualUpdate> manualByTxn)
         {
-            var userTxns = (await _txnRepo.GetAll(userID, string.Empty, string.Empty, null, null, 1, int.MaxValue))
-                .Where(t => t.WalletID == walletID && t.Status == StatusType.Failed)
-                .ToList();
+            // Only a transaction with a manual update can count, and either rule needs it created
+            // before the day ended: all three narrowed in SQL instead of loading the user's history.
+            var adjustedIds = manualByTxn.Keys.ToList();
+            var userTxns = await _txnRepo.Query(userID, string.Empty, null, null)
+                .Where(t => t.WalletID == walletID && t.Status == StatusType.Failed
+                            && t.DateTime < dayEnd && adjustedIds.Contains(t.TransactionMasterID))
+                .OrderByDescending(t => t.DateTime)
+                .ToListAsync();
 
             decimal oldAdj = 0, newAdj = 0;
             foreach (var t in userTxns)
@@ -274,9 +282,14 @@ namespace FintechApp.Services
                     .GroupBy(m => m.TransactionMasterID)
                     .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.DateTime).First());
 
-                var failedTxns = (await _txnRepo.GetAll(request.UserID, string.Empty, string.Empty, null, null, 1, int.MaxValue))
-                    .Where(t => t.WalletID == request.WalletID && t.Status == StatusType.Failed)
-                    .ToList();
+                // Narrowed in SQL: failed, this wallet, created before the day ended, and manually
+                // updated at some point - the only rows either rule below can include.
+                var adjustedIds = manualByTxn.Keys.ToList();
+                var failedTxns = await _txnRepo.Query(request.UserID, string.Empty, null, null)
+                    .Where(t => t.WalletID == request.WalletID && t.Status == StatusType.Failed
+                                && t.DateTime < dayEnd && adjustedIds.Contains(t.TransactionMasterID))
+                    .OrderByDescending(t => t.DateTime)
+                    .ToListAsync();
 
                 var list = new List<AmountAdjustmentViewModel>();
                 foreach (var t in failedTxns)
@@ -335,9 +348,10 @@ namespace FintechApp.Services
                 if (manualUpdates.Count == 0) return (Messages.Common.Message.DataNotFound, null);
 
                 var txnIDs = manualUpdates.Select(m => m.TransactionMasterID).Distinct().ToHashSet();
-                var txns = (await _txnRepo.GetAll(request.UserID, string.Empty, string.Empty, null, null, 1, int.MaxValue))
-                    .Where(t => t.WalletID == request.WalletID && txnIDs.Contains(t.TransactionMasterID))
-                    .ToDictionary(t => t.TransactionMasterID, t => t);
+                var idList = txnIDs.ToList();
+                var txns = await _txnRepo.Query(request.UserID, string.Empty, null, null)
+                    .Where(t => t.WalletID == request.WalletID && idList.Contains(t.TransactionMasterID))
+                    .ToDictionaryAsync(t => t.TransactionMasterID, t => t);
 
                 var allUsers = await _userRepo.GetAllUsers();
                 var userDict = allUsers.ToDictionary(u => u.UserMasterID, u => u);

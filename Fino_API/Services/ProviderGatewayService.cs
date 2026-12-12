@@ -145,9 +145,11 @@ namespace FintechApp.Services
                         return notConfigured;
                     }
 
-                    // Only providers that appear in the sequence may serve the call.
+                    // Only providers that appear in the sequence may serve the call — and, on a
+                    // re-route after a later failure, only the ones not already tried.
                     orderedRoutes = routes
                         .Where(r => sequenceOrder.Contains(r.ProviderID))
+                        .Where(r => !context.ExcludeProviderIDs.Contains(r.ProviderID))
                         .OrderBy(r => sequenceOrder.IndexOf(r.ProviderID))
                         .ThenByDescending(r => r.ServiceID == context.ServiceID)
                         .ThenBy(r => r.ConfigurationID)
@@ -175,12 +177,37 @@ namespace FintechApp.Services
                 orderedRoutes = filteredRoutes;
 
                 RechargeProviderResult? lastFailure = null;
+                // The last failure from a provider that actually answered. When the sequence runs
+                // out, THIS is the reason worth showing: "the biller is closed until 9 PM" from the
+                // provider that was asked, not "no response rules" from a fallback that was skipped.
+                RechargeProviderResult? lastDecline = null;
                 bool anyDispatched = false;
 
                 foreach (var route in orderedRoutes)
                 {
                     var provider = await _providerRepo.GetByID(route.ProviderID);
                     if (provider == null || !provider.IsActive || provider.IsDelete) continue;
+
+                    // A manual hold desk in the sequence: every API before it declined (or there
+                    // was none), so the transaction is parked PENDING for the admin to settle by
+                    // hand. Nothing is sent anywhere, so no money can have moved upstream.
+                    if (provider.IsManualHold)
+                    {
+                        string note = lastDecline != null && !string.IsNullOrWhiteSpace(lastDecline.Message)
+                            ? $"Held for manual processing ({provider.ProviderName}). Last provider reply: {lastDecline.Message}"
+                            : $"Held for manual processing ({provider.ProviderName}).";
+                        await WriteLog(provider.ProviderID, context.UserID, context.TransactionMasterID, context.ServiceID,
+                            context.IPAddress, "MANUAL HOLD - not dispatched", note);
+                        return new RechargeProviderResult
+                        {
+                            Status = StatusType.Pending,
+                            IsConfigured = true,
+                            ProviderRequestID = context.ProviderRequestID,
+                            ProviderID = provider.ProviderID,
+                            ProviderCommission = 0m,
+                            Message = note
+                        };
+                    }
 
                     // A compiled integration has no endpoint template — its adapter IS the whole
                     // of its protocol. A provider with no adapter, or an adapter that does not do
@@ -207,7 +234,13 @@ namespace FintechApp.Services
                         // sequence gets the transaction. Returning here regardless of status is
                         // why a sequence of "Payin, then RealRobo" failed outright the moment
                         // Payin declined — the second provider was never tried.
-                        if (codedResult.Status == StatusType.Failed) { lastFailure = codedResult; continue; }
+                        if (codedResult.Status == StatusType.Failed) { lastFailure = lastDecline = codedResult; continue; }
+
+                        // Same commission rule as the template path: the configured band / route
+                        // wins. Adapters used to hand back route.AdminComm raw, so a Pay1 "0.7 %"
+                        // card was never read as a percent and its amount bands never applied.
+                        decimal codedCommission = await ComputeRouteCommission(provider.ProviderID, route, context);
+                        if (codedCommission != 0m) codedResult.ProviderCommission = codedCommission;
                         return codedResult;
                     }
 
@@ -311,13 +344,13 @@ namespace FintechApp.Services
                         : (result.ProviderCommission ?? 0m);
 
                     // Explicit FAILURE → fall through to the next provider in the sequence.
-                    if (result.Status == StatusType.Failed) { lastFailure = result; continue; }
+                    if (result.Status == StatusType.Failed) { lastFailure = lastDecline = result; continue; }
 
                     return result; // SUCCESS or PENDING — settled by the reply.
                 }
 
                 if (!anyDispatched) return notConfigured;
-                return lastFailure ?? notConfigured;
+                return lastDecline ?? lastFailure ?? notConfigured;
             }
             catch (Exception ex)
             {
@@ -432,7 +465,7 @@ namespace FintechApp.Services
                 ProviderRequestID = requestID,
                 ProviderID = providerID,
                 RawResponse = Truncate(rawResponse, 4000),
-                ProviderRefNo = FirstValue(values, "RefID", "TxnID", "TransactionID", "OrderID", "ReferenceNo"),
+                ProviderRefNo = FirstValue(values, "OperatorRef", "RefID", "TxnID", "TransactionID", "OrderID", "ReferenceNo"),
                 Message = FirstValue(values, "Message", "Description") is { Length: > 0 } msg
                     ? msg
                     : DefaultMessageFor(outcome.MappedStatus)
@@ -485,10 +518,18 @@ namespace FintechApp.Services
                 string? canonical = key.Trim().ToLowerInvariant() switch
                 {
                     "message" or "description" or "remark" => "Message",
-                    "commission" or "comm" or "commissionamount" or "commamount" => "Commission",
+                    // "margin" (Recharge Exchange) is the rupee amount the provider pays us for
+                    // this transaction - the same thing other providers call commission.
+                    "commission" or "comm" or "commissionamount" or "commamount" or "margin" => "Commission",
+                    // The operator's own transaction id. Kept apart from RefID so it wins over
+                    // the provider's internal id when a reply carries both (Recharge Exchange:
+                    // optransid + referenceid) whatever order the keys come in.
+                    "optransid" or "operatortransid" or "optxnid" => "OperatorRef",
                     "transactionid" or "referenceno" or "referenceid" or "refrenceid" or "providerrefno" or "opid" or "operatorref" => "RefID",
-                    "openingbalance" => "OpeningBalance",
-                    "closingbalance" => "ClosingBalance",
+                    "openingbalance" or "opningbal" or "openingbal" => "OpeningBalance",
+                    // A transaction reply's "balance" is our balance left at the provider. The
+                    // balance enquiry reads "Balance", not this, so it is unaffected.
+                    "closingbalance" or "closingbal" or "balance" => "ClosingBalance",
                     "rechargebalance" => "RechargeBalance",
                     "dmtbalance" => "DMTBalance",
                     "aepsbalance" => "AEPSBalance",
@@ -575,8 +616,32 @@ namespace FintechApp.Services
             // A coded integration has no BALANCE endpoint or rules to run — it reads its wallet
             // through its own library, using the credentials stored on this "API Providers" row.
             var coded = _coded.For(provider);
-            if (coded != null && await coded.CheckBalance(provider) is CodedBalanceResult codedBalance)
-                return (codedBalance.FailureMessage, codedBalance.Data);
+            if (coded != null)
+            {
+                CodedBalanceResult? codedBalance;
+                try { codedBalance = await coded.CheckBalance(provider); }
+                catch (Exception ex)
+                {
+                    // A coded library that throws (bad credentials format, TLS, DNS) used to vanish
+                    // inside the nightly sweep. Record it, and report it as this provider's failure.
+                    _logger.Write(ex);
+                    await WriteLog(provider.ProviderID, 0, 0, 0, string.Empty, "BALANCE (built-in integration)", $"EXCEPTION: {ex.Message}");
+                    return (Messages.Provider.Message.ProviderUnreachable, null);
+                }
+
+                if (codedBalance != null)
+                {
+                    // Built-in integrations wrote no provider log for a balance enquiry, so a
+                    // failed nightly enquiry left no trace and the snapshot quietly reused a figure
+                    // weeks old. One row per enquiry — status, message, balance — on Provider Logs.
+                    var d = codedBalance.Data;
+                    string summary = d == null
+                        ? $"{codedBalance.FailureMessage}"
+                        : $"Status={d.Status}; Message={d.Message}; RechargeBalance={d.RechargeBalance}; DMTBalance={d.DMTBalance}; Raw={d.RawResponse}";
+                    await WriteLog(provider.ProviderID, 0, 0, 0, string.Empty, "BALANCE (built-in integration)", summary);
+                    return (codedBalance.FailureMessage, codedBalance.Data);
+                }
+            }
 
             var endpoint = await ResolveEndpoint(providerID, KindBalance, serviceID: 0);
             if (endpoint == null) return (Messages.Provider.Message.BalanceEndpointMissing, null);
@@ -620,7 +685,9 @@ namespace FintechApp.Services
             // must not wipe the last known good balance.
             if (result.Status == StatusType.Success)
             {
-                if (TryReadDecimal(captured, out var rechargeBal, "Balance", "ClBal", "MainBalance", "RechargeBalance"))
+                // ClosingBalance last: a plain "balance" key in the reply backfills as that, and is
+                // only the figure when nothing more specific was sent.
+                if (TryReadDecimal(captured, out var rechargeBal, "Balance", "ClBal", "MainBalance", "RechargeBalance", "ClosingBalance"))
                 {
                     result.RechargeBalance = rechargeBal;
                     provider.RechargeBalance = rechargeBal;
@@ -755,6 +822,14 @@ namespace FintechApp.Services
             var provider = await _providerRepo.GetByID(context.ProviderID);
             if (provider == null || provider.IsDelete) return notConfigured;
 
+            // A manual hold desk has nobody to ask: the transaction waits for the admin, and the
+            // status sweep must neither call its placeholder URL nor settle it on a guess.
+            if (provider.IsManualHold)
+            {
+                notConfigured.Message = $"Held for manual processing ({provider.ProviderName}).";
+                return notConfigured;
+            }
+
             if (_coded.For(provider) is ICodedProvider codedStatusAdapter
                 && await codedStatusAdapter.CheckStatus(provider, context) is ProviderStatusResult codedStatus)
                 return codedStatus;
@@ -792,7 +867,7 @@ namespace FintechApp.Services
             {
                 // Unknown replies stay PENDING — money only moves on an explicit rule match.
                 Status = outcome.Matched ? outcome.MappedStatus : StatusType.Pending,
-                ProviderRefNo = FirstValue(extracted, "RefID", "TxnID", "TransactionID", "ReferenceNo"),
+                ProviderRefNo = FirstValue(extracted, "OperatorRef", "RefID", "TxnID", "TransactionID", "ReferenceNo"),
                 RawResponse = Truncate(rawResponse, 4000),
                 Message = await Rewrite(FirstValue(extracted, "Message", "Description") is { Length: > 0 } msg
                     ? msg
@@ -815,6 +890,12 @@ namespace FintechApp.Services
             var rules = await GetActiveRules(request.ProviderID, kind);
             var outcome = EvaluateRules(rules, request.SampleText);
 
+            // Show what a live call would actually record: the template's captures, then the
+            // values the JSON backfill reads out of the same reply (operator ref, margin, balance).
+            // Showing the template's captures alone made a correct rule look like it read nothing.
+            var shown = new Dictionary<string, string>(outcome.ExtractedValues, StringComparer.OrdinalIgnoreCase);
+            if (outcome.Matched) MergeJsonFallback(request.SampleText, shown);
+
             return (StatusType.Ok, new ResponseRuleTestResponse
             {
                 Matched = outcome.Matched,
@@ -822,7 +903,7 @@ namespace FintechApp.Services
                 MatchedPattern = outcome.MatchedPattern,
                 MappedStatus = outcome.Matched ? outcome.MappedStatus : string.Empty,
                 Message = outcome.Matched ? Messages.Provider.Message.RuleMatched : Messages.Provider.Message.NoRuleMatched,
-                ExtractedValues = outcome.ExtractedValues
+                ExtractedValues = shown
             });
         }
 
@@ -842,6 +923,7 @@ namespace FintechApp.Services
                 P("[RequestID]", "Our unique transaction reference (prefix applied)", "request"),
                 P("[Type]", "Channel type from the operator mapping (e.g. STV flag)", "request"),
                 P("[Lapu]", "SIM / lapu number from the operator mapping", "request"),
+                P("[Circle]", "Telecom circle code of the number (write [Circle|50] to send 50 when unknown)", "request"),
                 P("[LoginID]", "Provider account login / member id", "request"),
                 P("[Token]", "Provider API token / key", "request"),
                 P("[Date]", "Current date, formatted using the endpoint's date format", "request"),
@@ -1015,15 +1097,23 @@ namespace FintechApp.Services
                 ["OpCode"] = route?.OpCode ?? string.Empty,
                 ["Type"] = route?.Type ?? string.Empty,
                 ["Lapu"] = route?.Lapu ?? string.Empty,
+                ["Circle"] = context?.Circle ?? string.Empty,
             };
             return values;
         }
 
+        // Request-side tokens may carry a fallback after a pipe: [Circle|50] sends 50 when the
+        // circle is unknown. Response templates keep the plain TokenPattern - a capture has no
+        // default.
+        private static readonly Regex RequestTokenPattern = new(@"\[([A-Za-z0-9_]+)(?:\|([^\]\[]*))?\]", RegexOptions.Compiled);
+
         private static string RenderTemplate(string template, Dictionary<string, string> values)
         {
             if (string.IsNullOrEmpty(template)) return string.Empty;
-            return TokenPattern.Replace(template, m =>
-                values.TryGetValue(m.Groups[1].Value, out var v) ? v : string.Empty);
+            return RequestTokenPattern.Replace(template, m =>
+                values.TryGetValue(m.Groups[1].Value, out var v) && !string.IsNullOrEmpty(v)
+                    ? v
+                    : m.Groups[2].Success ? m.Groups[2].Value : string.Empty);
         }
 
         // Replaces secret values with *** in the request log so tokens are not stored in plain text.
@@ -1182,7 +1272,12 @@ namespace FintechApp.Services
         {
             string s = (status ?? string.Empty).Trim().ToUpperInvariant();
             if (s.StartsWith("SUCCESS") || s == "OK") return StatusType.Success;
-            if (s.StartsWith("FAIL")) return StatusType.Failed;
+            // A refund / reversal / rejection from the provider means nothing was delivered, the same
+            // as a failure: the next provider in the switching sequence is tried, and with none left
+            // the customer is refunded. Mapping these to PENDING used to park the transaction and
+            // stop the sequence, which is the opposite of what a "REFUND" reply asks for.
+            if (s.StartsWith("FAIL") || s.StartsWith("REFUND") || s.StartsWith("REVERS")
+                || s.StartsWith("REJECT") || s.StartsWith("CANCEL")) return StatusType.Failed;
             return StatusType.Pending; // PENDING / PROCESS / anything unknown holds the money
         }
 

@@ -1,16 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  AlertTriangle,
-  ArrowDownToLine,
-  BookOpenText,
-  ChevronRight,
-  History,
-  Send,
-  Users,
-  RefreshCw,
-  type LucideIcon,
+  AlertTriangle, ArrowDownToLine, ArrowUpFromLine, BadgeIndianRupee, BookOpenText, HandCoins, History,
+  Receipt, Search, Send, TrendingDown, TrendingUp, UserPlus, Users, Wallet,
 } from 'lucide-react';
 import { getDashboard } from '@/api/dashboard.api';
 import { useLiveWallets } from '@/features/live/useLiveSummary';
@@ -19,311 +11,190 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { apiDate, inr, num } from '@/lib/format';
 import { roleLabel, UserTypeCode } from '@/lib/roles';
 import { cn } from '@/lib/cn';
-import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
+import {
+  DashAction, DashHeader, FigureStrip, QuickLinkGrid, RecentTransactions, Section, ServiceMix, type Figure,
+} from '@/components/dashboard/DashboardKit';
 
 /**
- * Dashboard for Distributor + Super-Distributor roles. Scoped to the signed-in user's own
- * network — sales/commission are aggregated by DistributerUserID / SuperDistributerUserID on the
- * backend (Dashboard/SelectForDistributor), and the downline table lists direct child users with
- * their wallet float and the day's sale. Minimal, English-only, flat-strip design.
+ * Dashboard for the Distributor and Super-Distributor roles, scoped to the signed-in user's own
+ * network (Dashboard/SelectForDistributor aggregates by DistributerUserID / SuperDistributerUserID).
+ *
+ * Laid out like every other dashboard: balances, then the day's network figures, then the team
+ * with each member's share of the day, the service mix, and recent activity.
  */
 export default function DistributorDashboardPage() {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const roleId = user?.UserTypeID ?? 0;
   const isSuper = roleId === UserTypeCode.SuperDistributor;
 
   const [dateStr, setDateStr] = useState(() => apiDate(new Date()));
   const date = useMemo(() => new Date(`${dateStr}T00:00:00`), [dateStr]);
+  const [search, setSearch] = useState('');
 
   const dash = useQuery({
     queryKey: ['dashboard', roleId, dateStr],
     queryFn: () => getDashboard(roleId, date),
-    refetchInterval: 30_000, // auto-sync with the DB without a manual reload
+    refetchInterval: 30_000,
   });
   // Balances come from the shared live feed — same numbers the header shows, no second poll.
   const wallets = useLiveWallets();
-
   // A distributor sits in the middle: they owe upwards and are owed from below.
   const outstanding = useOutstandingPosition(true);
 
   const d = dash.data;
-  const downline = d?.Downline ?? [];
-  const services = d?.ServiceSplit ?? [];
-  const downlineBalance = downline.reduce((s, r) => s + r.WalletBalance, 0);
+  const downline = useMemo(() => d?.Downline ?? [], [d]);
   const downlineSale = downline.reduce((s, r) => s + r.SuccessAmount, 0);
   const activeDownline = downline.filter((r) => r.IsActive).length;
-
-  const prettyDate = useMemo(
-    () => date.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-    [date],
-  );
-
   const teamLabel = isSuper ? 'Distributors' : 'Retailers';
+  const prettyDate = date.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  const team = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return [...downline]
+      .filter((r) => !q || `${r.FirmName} ${r.PersonName} ${r.MobileNumber}`.toLowerCase().includes(q))
+      .sort((a, b) => b.SuccessAmount - a.SuccessAmount || b.WalletBalance - a.WalletBalance);
+  }, [downline, search]);
+
+  const balances: Figure[] = [
+    ...(wallets.data ?? []).map((w) => ({ label: w.name, value: inr(w.balance), icon: Wallet, tone: 'text-brand-600', strong: true })),
+    { label: 'Funds received', value: inr(d?.PurchaseAmount), sub: `${num(d?.PurchaseCount)} today`, icon: ArrowDownToLine, tone: 'text-info-600' },
+    { label: 'Funds transferred', value: inr(d?.TransferAmount), sub: `${num(d?.TransferCount)} today`, icon: ArrowUpFromLine, tone: 'text-slate-500' },
+    // Both halves of the credit position, never netted: different debts to different people.
+    ...(outstanding.payable > 0
+      ? [{ label: 'I owe', value: inr(outstanding.payable), sub: outstanding.payableTo ? `To ${outstanding.payableTo}` : 'To your upline', icon: AlertTriangle, tone: 'text-warning-600', strong: true, to: '/s/Outstanding' }]
+      : []),
+    ...(outstanding.receivable > 0
+      ? [{ label: 'Owed to me', value: inr(outstanding.receivable), sub: `${num(outstanding.accounts)} account${outstanding.accounts === 1 ? '' : 's'}`, icon: HandCoins, tone: 'text-warning-600', strong: true, to: '/s/Outstanding' }]
+      : []),
+  ];
+
+  const performance: Figure[] = [
+    { label: 'Network sale', value: inr(d?.TotalSuccessAmount), icon: TrendingUp, tone: 'text-success-600', strong: true },
+    { label: 'Failed / refunds', value: inr(d?.TotalFailedAmount), icon: TrendingDown, tone: 'text-danger-600' },
+    { label: 'Commission earned', value: inr(d?.TotalCommission), icon: BadgeIndianRupee, tone: 'text-brand-600' },
+    { label: 'Surcharge', value: inr(d?.Surcharge), icon: Receipt, tone: 'text-slate-500' },
+    { label: teamLabel, value: num(downline.length), sub: `${num(activeDownline)} active`, icon: Users, tone: 'text-slate-500', to: '/s/Users' },
+  ];
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            {roleLabel(roleId, user?.UserType ?? '')} · {prettyDate}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <input
-            type="date"
-            value={dateStr}
-            max={apiDate(new Date())}
-            onChange={(e) => setDateStr(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/15"
-          />
-          <button
-            onClick={() => { dash.refetch(); wallets.refetch(); }}
-            className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 transition-colors hover:border-brand-300 hover:text-brand-600"
-            aria-label="Refresh"
-          >
-            <RefreshCw className={cn('size-4', (dash.isFetching || wallets.isFetching) && 'animate-spin')} />
-          </button>
-        </div>
-      </div>
+      <DashHeader
+        title="Dashboard"
+        subtitle={`${roleLabel(roleId, user?.UserType ?? '')}${user?.FirmName ? ` · ${user.FirmName}` : ''} · ${prettyDate}`}
+        dateStr={dateStr}
+        onDate={setDateStr}
+        onRefresh={() => { dash.refetch(); wallets.refetch(); }}
+        refreshing={dash.isFetching || wallets.isFetching}
+        actions={
+          <>
+            <DashAction to="/s/Fund/Request" icon={ArrowDownToLine}>Request funds</DashAction>
+            <DashAction to="/s/Fund/Transfer" icon={Send} primary>Fund transfer</DashAction>
+          </>
+        }
+      />
 
-      {/* Wallets + funds — one flat strip */}
-      <Card>
-        <CardBody className="flex flex-wrap items-stretch gap-y-3 divide-x divide-slate-100 p-2">
-          {/* A failed read must never render as ₹0.00 — see getMyWallets. */}
-          {wallets.isError ? (
-            <button
-              type="button"
-              onClick={() => wallets.refetch()}
-              title={(wallets.error as Error)?.message}
-              className="flex min-w-40 flex-col items-start gap-0.5 px-4 py-2 text-left"
-            >
-              <span className="flex items-center gap-1.5 text-xs font-medium text-warning-600">
-                <AlertTriangle className="size-3.5" />
-                Balance unavailable
-              </span>
-              <span className="text-xs text-slate-400">Tap to retry</span>
-            </button>
+      <FigureStrip
+        items={balances}
+        loading={wallets.isLoading || dash.isLoading}
+        error={wallets.isError ? `Balance unavailable — ${(wallets.error as Error)?.message ?? 'try again'}` : undefined}
+        onRetry={() => wallets.refetch()}
+      />
+      <FigureStrip items={performance} loading={dash.isLoading} />
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <Section
+          className="xl:col-span-2"
+          title={`My network · ${teamLabel.toLowerCase()}`}
+          hint="Direct users, ranked by today's sale"
+          link={{ to: '/s/Users', label: 'Manage users' }}
+        >
+          <div className="border-b border-slate-100 px-5 py-2.5">
+            <div className="relative max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name or mobile…"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/15"
+              />
+            </div>
+          </div>
+          {dash.isLoading ? (
+            <div className="space-y-2 p-5">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-9 rounded" />)}</div>
+          ) : downline.length === 0 ? (
+            <p className="py-12 text-center text-sm text-slate-400">No {teamLabel.toLowerCase()} under your account yet.</p>
+          ) : team.length === 0 ? (
+            <p className="py-12 text-center text-sm text-slate-400">Nobody matches “{search}”.</p>
           ) : (
-            <>
-              {(wallets.data ?? []).map((w) => (
-                <Stat key={w.walletId} label={w.name} value={inr(w.balance)} loading={wallets.isLoading} emphasis />
-              ))}
-              {!wallets.isLoading && (wallets.data ?? []).length === 0 && (
-                <Stat label="Wallet Balance" value={inr(d?.AdminWalletBalance)} loading={dash.isLoading} emphasis />
-              )}
-            </>
-          )}
-          <Stat
-            label="Funds Received"
-            value={inr(d?.PurchaseAmount)}
-            sub={`${num(d?.PurchaseCount)} today`}
-            loading={dash.isLoading}
-          />
-          <Stat
-            label="Funds Transferred"
-            value={inr(d?.TransferAmount)}
-            sub={`${num(d?.TransferCount)} today`}
-            loading={dash.isLoading}
-          />
-          {/* Both halves of the credit position, beside the wallets rather than in a panel of
-              their own: what this distributor owes upwards, and what their own downline owes
-              them. Never netted against each other — they are different debts to different
-              people. Each shows only when there is something to show. */}
-          {outstanding.payable > 0 && (
-            <Stat
-              label="My Outstanding"
-              value={inr(outstanding.payable)}
-              sub={outstanding.payableTo ? `Payable to ${outstanding.payableTo}` : 'Payable to your upline'}
-              tone="text-warning-600"
-              loading={outstanding.loading}
-            />
-          )}
-          {outstanding.receivable > 0 && (
-            <Stat
-              label="Outstanding"
-              value={inr(outstanding.receivable)}
-              sub={`${num(outstanding.accounts)} account${outstanding.accounts === 1 ? ' owes' : 's owe'} you`}
-              tone="text-warning-600"
-              loading={outstanding.loading}
-            />
-          )}
-          <Stat label={`${teamLabel}`} value={num(downline.length)} sub={`${num(activeDownline)} active`} loading={dash.isLoading} />
-        </CardBody>
-      </Card>
-
-      {/* Day performance — one flat strip */}
-      <Card>
-        <CardBody className="flex flex-wrap items-stretch gap-y-3 divide-x divide-slate-100 p-2">
-          <Stat label="Network Sale" value={inr(d?.TotalSuccessAmount)} tone="text-success-600" loading={dash.isLoading} />
-          <Stat label="Failed / Refunds" value={inr(d?.TotalFailedAmount)} tone="text-danger-600" loading={dash.isLoading} />
-          <Stat label="Commission Earned" value={inr(d?.TotalCommission)} loading={dash.isLoading} />
-          <Stat label="Surcharge" value={inr(d?.Surcharge)} loading={dash.isLoading} />
-        </CardBody>
-      </Card>
-
-
-      {/* Main grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Left: downline table */}
-        <div className="space-y-4 lg:col-span-2">
-          <Card>
-            <CardHeader>
-              <CardTitle>My Network</CardTitle>
-              <Link to="/s/Users" className="flex items-center gap-1 text-sm text-brand-600 hover:text-brand-700">
-                Manage users <ChevronRight className="size-4" />
-              </Link>
-            </CardHeader>
-            <CardBody className="p-0">
-              {dash.isLoading ? (
-                <div className="space-y-2 p-5">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-8 rounded" />)}</div>
-              ) : downline.length === 0 ? (
-                <p className="py-12 text-center text-sm text-slate-400">No {teamLabel.toLowerCase()} under your account yet.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="text-xs text-slate-400">
-                        <th className="px-5 py-2.5 text-left font-medium">{isSuper ? 'Distributor' : 'Retailer'}</th>
-                        <th className="px-3 py-2.5 text-right font-medium">Balance</th>
-                        <th className="px-3 py-2.5 text-right font-medium">Today's Sale</th>
-                        <th className="px-5 py-2.5 text-right font-medium">Txns</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {downline.map((r) => (
-                        <tr key={r.UserID} className="border-t border-slate-100">
-                          <td className="px-5 py-2.5">
-                            <div className="font-medium text-slate-700">
-                              {r.FirmName || r.PersonName || `User ${r.UserID}`}
-                              {!r.IsActive && <span className="ml-1.5 text-xs text-slate-400">(inactive)</span>}
+            <div className="max-h-[460px] overflow-auto">
+              <table className="w-full min-w-[640px] text-sm">
+                <thead className="sticky top-0 bg-white">
+                  <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <th className="w-10 px-5 py-2">#</th>
+                    <th className="px-3 py-2">{isSuper ? 'Distributor' : 'Retailer'}</th>
+                    <th className="px-3 py-2 text-right">Balance</th>
+                    <th className="px-3 py-2 text-right">Today's sale</th>
+                    <th className="w-40 px-3 py-2">Share</th>
+                    <th className="px-5 py-2 text-right">Txns</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {team.map((r, i) => {
+                    const share = downlineSale > 0 ? (r.SuccessAmount / downlineSale) * 100 : 0;
+                    return (
+                      <tr key={r.UserID} className="border-t border-slate-100 hover:bg-slate-50/60">
+                        <td className="px-5 py-2.5 tabular-nums text-slate-400">{i + 1}</td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-2 font-medium text-slate-700">
+                            {r.FirmName || r.PersonName || '—'}
+                            {!r.IsActive && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">Inactive</span>}
+                          </div>
+                          <div className="text-xs text-slate-400">{r.MobileNumber}</div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{inr(r.WalletBalance)}</td>
+                        <td className={cn('px-3 py-2.5 text-right font-semibold tabular-nums', r.SuccessAmount > 0 ? 'text-success-600' : 'text-slate-400')}>{inr(r.SuccessAmount)}</td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                              <div className="h-full rounded-full bg-brand-500" style={{ width: `${share}%` }} />
                             </div>
-                            <div className="text-xs text-slate-400">{r.MobileNumber}</div>
-                          </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{inr(r.WalletBalance)}</td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-success-600">{inr(r.SuccessAmount)}</td>
-                          <td className="px-5 py-2.5 text-right tabular-nums text-slate-500">{num(r.SuccessCount)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr className="border-t border-slate-200">
-                        <td className="px-5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-400">Total</td>
-                        <td className="px-3 py-2.5 text-right font-display font-bold tabular-nums text-slate-900">{inr(downlineBalance)}</td>
-                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-success-700">{inr(downlineSale)}</td>
-                        <td className="px-5 py-2.5" />
+                            <span className="w-9 text-right text-[11px] tabular-nums text-slate-400">{share.toFixed(0)}%</span>
+                          </div>
+                        </td>
+                        <td className="px-5 py-2.5 text-right tabular-nums text-slate-500">{num(r.SuccessCount)}</td>
                       </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              )}
-            </CardBody>
-          </Card>
-        </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
 
-        {/* Right: service summary + quick links */}
         <div className="space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Service Summary</CardTitle>
-              <span className="text-xs text-slate-400">Selected date</span>
-            </CardHeader>
-            <CardBody className="p-0">
-              {dash.isLoading ? (
-                <div className="space-y-2 p-5">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8 rounded" />)}</div>
-              ) : services.length === 0 ? (
-                <p className="py-10 text-center text-sm text-slate-400">No transactions on this date.</p>
-              ) : (
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-xs text-slate-400">
-                      <th className="px-5 py-2 text-left font-medium">Service</th>
-                      <th className="px-3 py-2 text-right font-medium">Success</th>
-                      <th className="px-5 py-2 text-right font-medium">Failed</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {services.map((s) => (
-                      <tr key={s.ServiceID} className="border-t border-slate-100">
-                        <td className="px-5 py-2.5 font-medium text-slate-700">{s.ServiceName}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-success-600">{inr(s.SuccessAmount)}</td>
-                        <td className="px-5 py-2.5 text-right tabular-nums text-slate-500">{inr(s.FailedAmount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Quick Links</CardTitle>
-            </CardHeader>
-            <CardBody className="p-2">
-              <nav>
-                {QUICK_LINKS.map((q) => (
-                  <button
-                    key={q.to}
-                    onClick={() => navigate(q.to)}
-                    className="group flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm text-slate-600 transition-colors hover:bg-slate-50 hover:text-brand-700"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <q.icon className="size-4 text-slate-400 transition-colors group-hover:text-brand-600" />
-                      {q.title}
-                    </span>
-                    <ChevronRight className="size-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-brand-400" />
-                  </button>
-                ))}
-              </nav>
-            </CardBody>
-          </Card>
+          <Section title="Today by service" hint="Network sale, success against failed">
+            <ServiceMix items={d?.ServiceSplit ?? []} loading={dash.isLoading} />
+          </Section>
+          <Section title="Quick actions">
+            <QuickLinkGrid links={QUICK_LINKS} />
+          </Section>
         </div>
       </div>
+
+      <Section title="Recent transactions" hint="Your network, last 7 days" link={{ to: '/transactions', label: 'View all' }}>
+        <RecentTransactions />
+      </Section>
     </div>
   );
 }
 
-const QUICK_LINKS: { title: string; to: string; icon: LucideIcon }[] = [
-  { title: 'Fund Transfer', to: '/s/Fund/Transfer', icon: Send },
-  { title: 'Fund Request', to: '/s/Fund/Request', icon: ArrowDownToLine },
-  { title: 'My Users', to: '/s/Users', icon: Users },
-  { title: 'Transaction History', to: '/transactions', icon: History },
-  // No Downline Report link: that report is the platform operator's whole-network view and is
-  // Admin/Support-only now, so a distributor following this tile would have hit a blocked route.
-  // Their own network, with balances, is the team table further up this same dashboard.
-  { title: 'Account Ledger', to: '/s/UserLedger', icon: BookOpenText },
+const QUICK_LINKS = [
+  { title: 'Fund transfer', to: '/s/Fund/Transfer', icon: Send },
+  { title: 'Fund requests', to: '/s/Fund', icon: ArrowDownToLine },
+  { title: 'Add user', to: '/s/Users', icon: UserPlus },
+  { title: 'Outstanding', to: '/s/Outstanding', icon: HandCoins },
+  { title: 'Transaction history', to: '/transactions', icon: History },
+  // Their own network is the team table above; the whole-network Downline report is admin-only.
+  { title: 'Account statement', to: '/s/AccountStatement', icon: BookOpenText },
 ];
-
-function Stat({
-  label,
-  value,
-  sub,
-  tone,
-  emphasis,
-  loading,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  tone?: string;
-  emphasis?: boolean;
-  loading: boolean;
-}) {
-  return (
-    <div className="min-w-[150px] flex-1 px-5 py-2.5">
-      <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">{label}</p>
-      {loading ? (
-        <Skeleton className="mt-1.5 h-6 w-24" />
-      ) : (
-        <p className={cn('mt-1 font-display text-xl font-bold tabular-nums', emphasis ? 'text-brand-700' : 'text-slate-900', tone)}>
-          {value}
-        </p>
-      )}
-      {sub && !loading && <p className="mt-0.5 text-xs text-slate-400">{sub}</p>}
-    </div>
-  );
-}

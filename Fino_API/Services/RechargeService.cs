@@ -147,6 +147,13 @@ namespace FintechApp.Services
                     DistributerCommissionFunderID = comm.DistributorFunderID,
                     SuperDistributerCommissionFunderID = comm.SuperDistributorFunderID,
                     NetCommission = commission,
+                    // The biller's extra inputs, kept with the transaction so a re-route to the
+                    // next provider in the sequence (after a later failure) can send them again.
+                    Bill_Optional1 = Clip(request.Param1, 1000),
+                    Bill_Optional2 = Clip(request.Param2, 1000),
+                    Bill_Optional3 = Clip(request.Param3, 1000),
+                    // Kept so a resend / re-route sends the same circle again.
+                    Circle = Clip(request.Circle?.Trim(), 100),
                     Location = string.IsNullOrWhiteSpace(request.Latitude) ? string.Empty : $"{request.Latitude},{request.Longitude}",
                     DateTime = now,
                     UpdatedateTime = now,
@@ -203,7 +210,8 @@ namespace FintechApp.Services
                     IPAddress = ipAddress,
                     Param1 = request.Param1 ?? string.Empty,
                     Param2 = request.Param2 ?? string.Empty,
-                    Param3 = request.Param3 ?? string.Empty
+                    Param3 = request.Param3 ?? string.Empty,
+                    Circle = request.Circle?.Trim() ?? string.Empty
                 });
 
                 // 9. Persist what the provider actually replied (provider id, operator reference,
@@ -276,5 +284,8 @@ namespace FintechApp.Services
                 return (Messages.Common.Message.ExceptionOccured, null);
             }
         }
+
+        private static string Clip(string? value, int max) =>
+            string.IsNullOrEmpty(value) ? string.Empty : (value.Length <= max ? value : value[..max]);
     }
 }

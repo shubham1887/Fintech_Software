@@ -69,6 +69,9 @@ namespace FintechApp.Requests.Phase5
     {
         public int BankStatementLineID { get; set; }
         public int AcctVoucherLineID { get; set; }
+
+        /// <summary>Why these two are the same money. Optional, kept with the pairing.</summary>
+        public string Note { get; set; } = string.Empty;
         public int CreatedByUserID { get; set; }
     }
 
@@ -76,6 +79,9 @@ namespace FintechApp.Requests.Phase5
     public class BankUnmatchRequest
     {
         public int BankStatementLineID { get; set; }
+
+        /// <summary>Why the pairing was wrong. Optional, kept on the broken pairing.</summary>
+        public string Note { get; set; } = string.Empty;
         public int CreatedByUserID { get; set; }
     }
 

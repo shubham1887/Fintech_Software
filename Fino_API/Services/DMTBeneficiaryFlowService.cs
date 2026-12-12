@@ -206,6 +206,12 @@ namespace FintechApp.Services
                 var list = all.Where(b => b.SenderID == sender.SenderID && b.IsActive && !b.IsDeleted).ToList();
                 if (!list.Any()) return ("No beneficiaries found.", new());
 
+                // Whether this install activates beneficiaries by OTP. On a rail that does not
+                // (payout DMT), IsOTPVerified is set true at creation, so it proves nothing about
+                // the account — the UI then calls a beneficiary verified only once its account
+                // was penny-drop checked (IsNameVerified).
+                bool otpRequired = await IsOTPRequiredForBeneficiary();
+
                 var result = list.Select(b => new BeneficiaryDetailResponse
                 {
                     Name = b.Name,
@@ -217,8 +223,10 @@ namespace FintechApp.Services
                     SenderMobile = b.SenderMobile,
                     // "Verified" in the retailer UI means the beneficiary completed OTP activation
                     // (IsOTPVerified) — that is what gates money-out. IsNameVerified is a separate
-                    // penny-drop name-match flag that this flow never sets.
-                    IsVerified = b.IsOTPVerified
+                    // penny-drop name-match flag, set when the account was verified on Add.
+                    IsVerified = b.IsOTPVerified,
+                    IsAccountVerified = b.IsNameVerified,
+                    OtpRequired = otpRequired,
                 }).ToList();
 
                 return (StatusType.Ok, result);

@@ -81,10 +81,55 @@ nobody copies a file onto the server by hand.
 
   4. Send clients to  https://<portal>/app/
 
-  A later APK on its own (no new release): copy it over
-  <ui folder>\app\<brand>.apk. The page picks it up - there
-  is nothing else to change, because the app reads its
-  settings from app-config.json at every launch.
+  A later APK on its own (no new release) - do NOT just copy
+  it over the old one; that never tells a single phone. Run:
+
+       .\Publish-AndroidApp.ps1 -Apk <new.apk> -UiFolder <ui folder>
+
+  It checks the APK is this client's app and NEWER, puts it in
+  <ui folder>\app\, writes app\version.json and raises
+  minVersionCode in app-config.json.
+
+
+-----------------------------------------------------------
+FORCED UPDATE - HOW EVERY PHONE GETS THE NEW VERSION
+-----------------------------------------------------------
+
+  Every APK build gets the next version automatically
+  (Build-Release.ps1 bumps clients.json). When the installer
+  or Publish-AndroidApp.ps1 publishes it, it writes
+
+       https://<portal>/app/version.json
+
+  with the version READ OUT OF THE APK itself. The app checks
+  that file on launch, on every return to the app and every
+  30 minutes. An older phone gets "Update required": the app
+  downloads the APK, checks it (same app, same signing key,
+  checksum) and opens Android's installer. The first time,
+  Android asks to allow "Install unknown apps" for it.
+
+  Phones on 1.0.2 or older (before this feature) are moved by
+  minVersionCode in app-config.json - they open the APK link
+  in the browser instead.
+
+  An optional (postponable) update: add -Optional.
+
+
+-----------------------------------------------------------
+LOCATION
+-----------------------------------------------------------
+
+  The app will not open until location permission is given
+  and location is switched on ("requireLocation": false in
+  app-config.json turns this off). Sign-in sends the position
+  (the API refuses one without it: Security:Login:
+  RequireLocation), and a signed-in session reports it every
+  10 minutes - app and browser alike. If a signed-in phone
+  switches location off, the panel is covered until it is on.
+
+  Admin: Reports > User Locations - last known position of
+  every user, who has location off, fake-GPS apps, and each
+  user's trail with a map link.
 
   If a downloaded APK will not install ("corrupt"), the site
   is answering a missing file with the panel's index.html.

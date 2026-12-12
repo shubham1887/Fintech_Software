@@ -28,6 +28,7 @@ namespace FintechApp.Services
         private readonly IConfiguration _configuration;
         private readonly Logger _logger;
         private readonly EncryptDecrypt _ed;
+        private readonly IMpinGuardService _mpinGuard;
 
         private const string OTPTypeForgotPassword = "ForgotPasswordOTP";
         private const string OTPTypeLoginOTP = "LoginOTP";
@@ -51,8 +52,10 @@ namespace FintechApp.Services
             IMessageService messageService,
             JwtTokenService jwtTokenService,
             IHttpClientFactory httpClientFactory,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            IMpinGuardService mpinGuard)
         {
+            _mpinGuard = mpinGuard;
             _userRepo = userRepo;
             _wrongPwdRepo = wrongPwdRepo;
             _deviceFailRepo = deviceFailRepo;
@@ -530,26 +533,11 @@ namespace FintechApp.Services
         }
 
         // ─── MPIN (transaction / app-open PIN) ────────────────────────────────
-        private const string MpinEnabledKey = "IsMpinEnabled";
         private const string PwdTypeSetMpin = "SetMpin";
 
         /// <summary>Global (Key Setting) requirement, OR — regardless of the global flag — a user
-        /// who opted themselves in. Either makes the MPIN effectively required for that user.</summary>
-        public async Task<MpinStatusResponse> GetMpinStatus(int userId)
-        {
-            var globalSetting = await _settingRepo.GetByKey(MpinEnabledKey);
-            bool globalOn = globalSetting != null && globalSetting.IsOn;
-            var user = await _userRepo.GetUserById(userId);
-            bool userOn = user != null && user.IsMpinEnabled;
-            bool isSet = user != null && !string.IsNullOrWhiteSpace(user.MpinHash);
-            return new MpinStatusResponse
-            {
-                GlobalEnabled = globalOn,
-                UserEnabled = userOn,
-                Required = globalOn || userOn,
-                IsSet = isSet,
-            };
-        }
+        /// who opted themselves in. Either makes the MPIN mandatory for that user. See MpinGuardService.</summary>
+        public Task<MpinStatusResponse> GetMpinStatus(int userId) => _mpinGuard.GetStatus(userId);
 
         public async Task<string> SetMpin(SetMpinRequest request, int userId, string ipAddress)
         {
@@ -561,21 +549,20 @@ namespace FintechApp.Services
                 if (user == null) return "User not found.";
 
                 bool alreadySet = !string.IsNullOrWhiteSpace(user.MpinHash);
-                // Replacing an existing MPIN must prove knowledge of the current one.
+                // Replacing an existing MPIN must prove knowledge of the current one (with the same
+                // wrong-attempt lock as everywhere else).
                 if (alreadySet)
                 {
                     if (string.IsNullOrWhiteSpace(request.OldMpin)) return "Please enter your current MPIN.";
-                    if (!_ed.HashPassword(request.OldMpin).Equals(user.MpinHash, StringComparison.OrdinalIgnoreCase))
-                        return "Your current MPIN is incorrect.";
+                    string oldFail = await CheckPin(userId, user.MpinHash, request.OldMpin, "Your current MPIN is incorrect.");
+                    if (!oldFail.EqualsIgnoreCase(StaticModels.StatusType.Ok)) return oldFail;
                     if (request.OldMpin == request.NewMpin) return "New MPIN must be different from the current one.";
                 }
 
-                user.MpinHash = _ed.HashPassword(request.NewMpin);
-                // A user who sets an MPIN is opting in; the global Key Setting can still require it
-                // for everyone, but it can never be switched off below the user's own choice here.
-                user.IsMpinEnabled = request.Enable || user.IsMpinEnabled;
-
-                bool updated = await _userRepo.UpdateUser(user);
+                // Setting / changing the PIN only turns the user's own switch ON when they asked
+                // for it (the "Use MPIN" toggle). It never turns it off — that is SetMpinEnabled.
+                bool? enable = request.Enable ? true : null;
+                bool updated = await _userRepo.SetMpin(userId, MpinGuardService.Hash(request.NewMpin), enable);
                 if (!updated) return "Could not save the MPIN.";
 
                 await _pwdHistoryRepo.Insert(new PasswordChangeHistory
@@ -601,9 +588,48 @@ namespace FintechApp.Services
                 var user = await _userRepo.GetUserById(userId);
                 if (user == null) return "User not found.";
                 if (string.IsNullOrWhiteSpace(user.MpinHash)) return "No MPIN is set.";
-                if (!_ed.HashPassword(request.Mpin).Equals(user.MpinHash, StringComparison.OrdinalIgnoreCase))
-                    return "Incorrect MPIN.";
-                return StaticModels.StatusType.Ok;
+                return await CheckPin(userId, user.MpinHash, request.Mpin, "Incorrect MPIN.");
+            }
+            catch (Exception ex) { _logger.Write(ex); return "An exception occurred."; }
+        }
+
+        /// <summary>
+        /// Where the MPIN is in force, goes through the guard so wrong guesses count towards the
+        /// lock; otherwise a plain comparison with the stored hash.
+        /// </summary>
+        private async Task<string> CheckPin(int userId, string storedHash, string? pin, string wrongMessage)
+        {
+            var (result, message) = await _mpinGuard.Check(userId, pin);
+            if (result == MpinCheckResult.Ok) return StaticModels.StatusType.Ok;
+            if (result != MpinCheckResult.NotRequired) return string.IsNullOrEmpty(message) ? wrongMessage : message;
+            return !string.IsNullOrWhiteSpace(pin) &&
+                   MpinGuardService.Hash(pin).Equals(storedHash, StringComparison.OrdinalIgnoreCase)
+                ? StaticModels.StatusType.Ok
+                : wrongMessage;
+        }
+
+        /// <summary>
+        /// The user's own "Use MPIN" switch. Turning it on needs an MPIN already set and the user
+        /// to type it; turning it off needs the current MPIN, and is refused while the admin's Key
+        /// Setting makes MPIN mandatory for everyone.
+        /// </summary>
+        public async Task<string> SetMpinEnabled(SetMpinEnabledRequest request, int userId)
+        {
+            try
+            {
+                var status = await _mpinGuard.GetStatus(userId);
+                if (!request.Enable && status.GlobalEnabled)
+                    return "MPIN is required for all users by the administrator and cannot be turned off.";
+                if (!status.IsSet) return "Set an MPIN first.";
+
+                var user = await _userRepo.GetUserById(userId);
+                if (user == null) return "User not found.";
+                string pinFail = await CheckPin(userId, user.MpinHash, request.Mpin, "Your current MPIN is incorrect.");
+                if (!pinFail.EqualsIgnoreCase(StaticModels.StatusType.Ok)) return pinFail;
+
+                if (status.UserEnabled == request.Enable) return StaticModels.StatusType.Ok;
+                bool ok = await _userRepo.SetMpin(userId, null, request.Enable);
+                return ok ? StaticModels.StatusType.Ok : "Could not update the MPIN setting.";
             }
             catch (Exception ex) { _logger.Write(ex); return "An exception occurred."; }
         }

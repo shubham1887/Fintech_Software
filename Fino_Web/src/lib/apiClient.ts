@@ -2,6 +2,7 @@ import axios, { type AxiosError } from 'axios';
 import { encrypt, decrypt } from './crypto';
 import { clearSession, loadSession, patchTokens, tabIdentityDrifted } from './storage';
 import { getConfig, cfgValue } from './runtimeConfig';
+import { clientHeaders } from './device';
 import { ApiError, STATUS, type ApiResult } from '@/types/api';
 import type { Tokens } from '@/types/auth';
 
@@ -72,7 +73,38 @@ interface PostOptions {
   /** Attach KeyData + Bearer token (default true). Use false for login/refresh. */
   auth?: boolean;
   _retried?: boolean;
+  /** MPIN for this one request (sent as X-Mpin). Filled in by the shared MPIN prompt. */
+  _mpin?: string;
+  _mpinTries?: number;
 }
+
+// --- MPIN on money-moving actions -------------------------------------------
+//
+// The server (Security/MpinGuardFilter) answers a transaction with one of these statuses when the
+// MPIN is in force for this user and the request did not carry a correct one. The shared prompt
+// (features/security/MpinPrompt) asks for it and the very same request is sent again with the PIN
+// in the X-Mpin header. When MPIN is off the server never sends these, so no screen shows a PIN box.
+export const MPIN_STATUS = {
+  REQUIRED: 'MPIN_REQUIRED',
+  INVALID: 'MPIN_INVALID',
+  NOT_SET: 'MPIN_NOT_SET',
+  LOCKED: 'MPIN_LOCKED',
+} as const;
+
+export interface MpinPromptRequest {
+  /** 'enter' → ask for the PIN (error set after a wrong one); 'setup' → the user has none yet. */
+  mode: 'enter' | 'setup';
+  error?: string;
+}
+type MpinPrompter = (req: MpinPromptRequest) => Promise<string | null>;
+let mpinPrompter: MpinPrompter | null = null;
+
+/** Registered once by <MpinPromptHost/>; returns the typed PIN, or null when cancelled. */
+export function setMpinPrompter(fn: MpinPrompter | null): void {
+  mpinPrompter = fn;
+}
+
+const MAX_MPIN_TRIES = 5;
 
 export async function apiPost<T = unknown>(
   endpoint: string,
@@ -107,11 +139,33 @@ export async function apiPost<T = unknown>(
 
   try {
     const res = await http.post(endpoint.replace(/^\//, ''), form, {
-      headers: auth ? authHeader() : undefined,
+      // X-Device-Id / X-Geo ride on every call so the server's security audit log can say which
+      // device, and from where, an action came.
+      headers: auth
+        ? { ...clientHeaders(), ...authHeader(), ...(options._mpin ? { 'X-Mpin': options._mpin } : {}) }
+        : clientHeaders(),
     });
     const env = res.data;
     const status = String(field(env, 'status') ?? '');
     const message = String(field(env, 'message') ?? '');
+
+    const upper = status.toUpperCase();
+    if (upper === MPIN_STATUS.REQUIRED || upper === MPIN_STATUS.INVALID || upper === MPIN_STATUS.NOT_SET) {
+      const tries = options._mpinTries ?? 0;
+      if (mpinPrompter && tries < MAX_MPIN_TRIES) {
+        const pin = await mpinPrompter({
+          mode: upper === MPIN_STATUS.NOT_SET ? 'setup' : 'enter',
+          error: upper === MPIN_STATUS.INVALID ? message : undefined,
+        });
+        if (pin) return apiPost<T>(endpoint, payload, { ...options, _mpin: pin, _mpinTries: tries + 1 });
+        return {
+          ok: false,
+          status: STATUS.FAILED,
+          message: upper === MPIN_STATUS.NOT_SET ? message : 'Cancelled — MPIN not entered.',
+          data: null,
+        };
+      }
+    }
     const dataStr = (field(env, 'data') as string) ?? '';
     const ok = status.toUpperCase() === STATUS.SUCCESS;
     return { ok, status, message, data: ok ? unwrap<T>(dataStr) : null };

@@ -30,10 +30,13 @@ namespace FintechApp.Services
         private readonly IWalletServiceMappingRepository _walletServiceRepo;
         private readonly IUserServiceAccessService _serviceAccess;
         private readonly IMenuVisibilityService _visibility;
+        private readonly IWalletMasterRepository _walletRepo;
 
         public MenuService(IServiceRepository serviceRepo, IWalletServiceMappingRepository walletServiceRepo,
-            IUserServiceAccessService serviceAccess, IMenuVisibilityService visibility)
+            IUserServiceAccessService serviceAccess, IMenuVisibilityService visibility,
+            IWalletMasterRepository walletRepo)
         {
+            _walletRepo = walletRepo;
             _serviceRepo = serviceRepo;
             _walletServiceRepo = walletServiceRepo;
             _serviceAccess = serviceAccess;
@@ -71,6 +74,26 @@ namespace FintechApp.Services
                     KeyFor(node.Url, node.Name), node.Name, group, node.Url, isGroup, node.Roles));
                 if (!isGroup) return;
                 foreach (var child in node.Children!) Walk(child, node.Name, into);
+            }
+        }
+
+        /// <summary>
+        /// The screens the shipped definition ties to one service kind (its report leaves), in
+        /// menu order. Lets a caller that knows a kind ("BBPS") find the page that shows it
+        /// without keeping a second, hand-written copy of the menu's URLs.
+        /// </summary>
+        public static List<string> UrlsForService(string kind)
+        {
+            var urls = new List<string>();
+            foreach (var node in Definition) Walk(node);
+            return urls;
+
+            void Walk(Node node)
+            {
+                if (!string.IsNullOrWhiteSpace(node.Url)
+                    && string.Equals(node.Service, kind, StringComparison.OrdinalIgnoreCase))
+                    urls.Add(node.Url!);
+                if (node.Children != null) foreach (var c in node.Children) Walk(c);
             }
         }
 
@@ -119,6 +142,17 @@ namespace FintechApp.Services
             // the sidebar is requested on every page load by every signed-in user.
             var hidden = await HiddenKeys(userTypeId);
 
+            // DMT wallet switched off → every DMT entry goes, for EVERY role, admin included: its
+            // report, its routing and its settings. The service gate above already drops the
+            // retailer's leaves through the wallet mapping, but admin/support skip that gate, and
+            // the brief is that the DMT name should not appear anywhere while the wallet is off.
+            // Turning the wallet back on (Wallet screen) brings all of it back.
+            if (!await IsDmtWalletActive())
+            {
+                foreach (var entry in Catalog())
+                    if (IsDmtEntry(entry.Name, entry.Url)) hidden.Add(entry.Key);
+            }
+
             var result = new List<MenuItem>();
             foreach (var node in Definition)
             {
@@ -141,6 +175,31 @@ namespace FintechApp.Services
                 if (!await _visibility.IsVisible(entry.Key, userTypeId)) hidden.Add(entry.Key);
             }
             return hidden;
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex DmtName =
+            new(@"dmt|money\s*transfer", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        /// <summary>A menu entry that belongs to DMT (by its label or its URL).</summary>
+        private static bool IsDmtEntry(string name, string? url) =>
+            DmtName.IsMatch(name ?? string.Empty) || DmtName.IsMatch(url ?? string.Empty);
+
+        /// <summary>
+        /// Whether a DMT wallet is switched on. Same rule as the web app's useDmtEnabled: a DMT
+        /// wallet is one named "DMT" / "Money Transfer", and the cached Select() lists only active
+        /// wallets. If the wallet list cannot be read the menu stays as it was (fail open).
+        /// </summary>
+        private async Task<bool> IsDmtWalletActive()
+        {
+            try
+            {
+                var active = await _walletRepo.Select();
+                return active.Any(w => DmtName.IsMatch(w.Name ?? string.Empty) || DmtName.IsMatch(w.ShortName ?? string.Empty));
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         private static MenuItem? Filter(Node node, int userTypeId, bool serviceGated,
@@ -184,6 +243,9 @@ namespace FintechApp.Services
             new Node { Roles = [3], Name = "Dashboard", Url = "/DistributorDashboard", Icon = "DashboardIcon" },
             new Node { Roles = [4, 5], Name = "Dashboard", Url = "/RetailerDashboard", Icon = "DashboardIcon" },
             new Node { Roles = [7], Name = "Dashboard", Url = "/ClientDashboard", Icon = "DashboardIcon" },
+            // The accountant's own home (unfiled, expiring credit, unreconciled, tie-outs). It had
+            // a page and no menu row, so the desk landed on it once at login and could not return.
+            new Node { Roles = [9], Name = "Dashboard", Url = "/AccountantDashboard", Icon = "DashboardIcon" },
 
             new Node { Roles = [1, 6], Name = "Transaction Search", Url = "/Search", Icon = "Search" },
             new Node { Roles = [4, 5], Name = "Transaction Search", Url = "/RetailerSearch", Icon = "Search" },
@@ -209,6 +271,9 @@ namespace FintechApp.Services
             {
                 // Admin and support WORK the queue; everyone else sees only what they raised —
                 // the API scopes the rows, so one URL serves both readings.
+                // The operator's own WhatsApp number, linked like WhatsApp Web. The unread count
+                // is drawn on this item and on the floating button by the panel itself.
+                new Node { Roles = [1], Name = "WhatsApp Inbox", Url = "/WhatsApp" },
                 new Node { Roles = [1, 6], Name = "Support Tickets", Url = "/TicketReport" },
                 new Node { Roles = [2, 3, 4, 5, 7, 9, 10, 11], Name = "My Tickets", Url = "/TicketReport" },
                 new Node { Roles = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11], Name = "Complaints", Url = "/Complaints" },
@@ -232,7 +297,9 @@ namespace FintechApp.Services
             {
                 new Node { Roles = [1], Name = "Virtual Balance", Url = "/VirtualBalance" },
                 new Node { Roles = [1], Name = "Payment Modes", Url = "/ModeMaster" },
-                new Node { Roles = [1, 2, 3, 4, 10, 11], Name = "Fund Requests", Url = "/Fund" },
+                // Retailer (4) taken off 29 Nov: they raise requests from "Raise Fund Request" and read
+                // the outcome on Fund Report; the approver queue was a second, confusing copy.
+                new Node { Roles = [1, 2, 3, 10, 11], Name = "Fund Requests", Url = "/Fund" },
                 // Outstanding sits here, next to Fund Requests, because it is the other half of the
                 // same act: a fund request approved on Credit funds a wallet AND records a debt.
                 //
@@ -300,6 +367,9 @@ namespace FintechApp.Services
                 // What the provider side looks like, which is where most of the margin is decided.
                 new Node { Roles = [1, 9], Name = "Provider Daybook", Url = "/ProviderDayBook" },
                 new Node { Roles = [1, 9], Name = "Provider Sales", Url = "/ProviderSale" },
+                // The TDS a provider deducts from the commission it pays us, and the monthly GST
+                // invoice we raise on that commission.
+                new Node { Roles = [1, 9], Name = "Provider Tax & Invoice", Url = "/ProviderTax" },
 
                 // The state each party is billed in — it decides CGST + SGST against IGST.
                 new Node { Roles = [1, 9], Name = "Place of Supply", Url = "/PartyPlaceOfSupply" },
@@ -308,6 +378,9 @@ namespace FintechApp.Services
                 // that knows what the rate should be — and only Admin can hand withheld money back.
                 new Node { Roles = [1, 9], Name = "TDS Setting", Url = "/TdsSetting" },
                 new Node { Roles = [1, 9], Name = "TDS Report", Url = "/TdsMonthly" },
+                // The accountant edits the invoice company identity, template and numbering. The
+                // admin reaches the same screen under Service Configuration.
+                new Node { Roles = [9], Name = "Invoice Settings", Url = "/InvoiceSettings" },
             }},
 
             // ── Administration ─────────────────────────────────────────────────────────────
@@ -396,7 +469,8 @@ namespace FintechApp.Services
                 new Node { Roles = [1, 2, 3, 4, 5, 7], Name = "Commission Structure", Url = "/CommissionStructure" },
                 new Node { Roles = [1, 2, 3, 4, 5, 7], Name = "Sales by Service", Url = "/SaleReport" },
                 new Node { Roles = [1], Name = "Sales by Operator", Url = "/OperatorSale" },
-                new Node { Roles = [1, 2, 3, 4, 5], Name = "Sales by User", Url = "/UserwiseSale" },
+                // A per-user breakdown has nothing to break down for a retailer (no downline): removed for 4.
+                new Node { Roles = [1, 2, 3, 5], Name = "Sales by User", Url = "/UserwiseSale" },
                 new Node { Roles = [1], Name = "User Accounting", Url = "/UserwiseAccounting" },
                 // "Ledger" is deliberately not listed any more either. Account Statement above
                 // reads the same postings with more of them resolved — the wallet each movement
@@ -420,6 +494,9 @@ namespace FintechApp.Services
                 // name with different figures is how a reader stops trusting both.
                 new Node { Roles = [1, 2, 3, 4, 5], Name = "Past Settlements", Url = "/PastSuccessFailReport" },
                 new Node { Roles = [1, 2, 3, 4, 5, 6, 7, 8], Name = "Login History", Url = "/LoginHistory" },
+                // Each user's last known position and their trail (pings every few minutes while
+                // signed in, plus every sign-in). Admin / Support only, like the API behind it.
+                new Node { Roles = [1, 6], Name = "User Locations", Url = "/UserLocations" },
                 // Why a balance is frozen, and by whom. Visible to the user whose money it is as
                 // well as to the admin — a hold the user cannot see explained is a support call.
                 new Node { Roles = [1, 2, 3, 4, 5, 6], Name = "Balance Hold Report", Url = "/HoldReport" },
@@ -428,7 +505,8 @@ namespace FintechApp.Services
                 new Node { Roles = [1, 2, 3, 4, 5], Name = "Service Charges", Url = "/ServiceChargeDeductionReport" },
                 new Node { Roles = [1], Name = "Operator Sale by User", Url = "/OperatorWiseUserWiseReport" },
                 new Node { Roles = [1], Name = "Daily Sale Comparison", Url = "/UserWiseServiceSellReport" },
-                new Node { Roles = [1, 4, 5], Name = "Payout Beneficiaries", Url = "/PayoutBeneficiaryReport" },
+                // Retailer removed 29 Nov: their payout beneficiaries are managed inside Bank Payout itself.
+                new Node { Roles = [1, 5], Name = "Payout Beneficiaries", Url = "/PayoutBeneficiaryReport" },
                 new Node { Roles = [1], Name = "Provider Performance", Url = "/ProviderWisePerformanceGraph" },
             }},
 
@@ -503,7 +581,8 @@ namespace FintechApp.Services
                 // Reconciliation Settings / Upload are gone: provider reconciliation is done from
                 // the Provider Sales and Bank Reconciliation screens, and the two legacy rows only
                 // ever opened an empty list and a form nothing read.
-                new Node { Roles = [1], Name = "Provider Purchase", Url = "/AddPurchase" },
+                // Provider Purchase is off the menu as well (the owner asked for it to go); the
+                // screen still exists at /AddPurchase for anyone holding the link.
             }},
 
             new Node { Roles = [1, 5], Name = "Settings", Icon = "Settings", Children = new[]

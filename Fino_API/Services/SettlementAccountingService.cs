@@ -21,6 +21,7 @@ namespace FintechApp.Services
         private readonly ICommissionTaxResolver _commissionTax;
         private readonly IChargeGstResolver _chargeGst;
         private readonly ITdsDeductionService _tds;
+        private readonly IProviderTaxService _providerTax;
         private readonly Logger _logger;
 
         public SettlementAccountingService(
@@ -31,7 +32,8 @@ namespace FintechApp.Services
             IInvoiceSettingRepository invoiceSettings,
             ICommissionTaxResolver commissionTax,
             IChargeGstResolver chargeGst,
-            ITdsDeductionService tds)
+            ITdsDeductionService tds,
+            IProviderTaxService providerTax)
         {
             _context = context;
             _engine = engine;
@@ -41,6 +43,7 @@ namespace FintechApp.Services
             _commissionTax = commissionTax;
             _chargeGst = chargeGst;
             _tds = tds;
+            _providerTax = providerTax;
             _logger = new Logger();
         }
 
@@ -53,6 +56,10 @@ namespace FintechApp.Services
                 var txn = await _context.TransactionMasters.AsNoTracking()
                     .FirstOrDefaultAsync(t => t.TransactionMasterID == transactionMasterID);
                 if (txn == null) return;
+
+                // The TDS the provider deducted from the commission it paid us (Pay1: 2% under
+                // 194H). Independent of everything below, so it runs first; never throws.
+                await _providerTax.StampTransaction(txn.TransactionMasterID);
 
                 // Split every charge on this transaction into what it is worth and what of it is
                 // tax, and stamp it. This runs FIRST because the rest of the settlement reads it:

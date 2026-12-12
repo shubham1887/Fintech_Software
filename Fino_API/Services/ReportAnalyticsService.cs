@@ -104,6 +104,14 @@ namespace FintechApp.Services
             var serviceNames = (await _serviceRepo.GetAllServices())
                 .GroupBy(s => s.ServiceID).ToDictionary(g => g.Key, g => g.First().Name);
 
+            // Net profit the way Profit & Loss, the Daybook and Income compute it - net of GST on
+            // both sides. This column used to sum AdminProfit, the margin BEFORE GST, so it simply
+            // repeated "Admin Comm" and disagreed with every other report (DMT 613 vs 521, recharge
+            // +204 vs -429 on the live book). The house's own profit: zero for anyone else.
+            var netByTxn = IsAdmin(currentUserTypeID)
+                ? await NetProfitPerTransaction(txns, to ?? DateTime.Today)
+                : new Dictionary<int, decimal>();
+
             int id = 0;
             var rows = txns.GroupBy(t => t.ServiceID).Select(g =>
             {
@@ -127,7 +135,7 @@ namespace FintechApp.Services
                     DCommission = success.Sum(x => x.DistributerCommission),
                     SCommission = success.Sum(x => x.SuperDistributerCommission),
                     AdminCommission = success.Sum(x => x.AdminCommission),
-                    NetProfit = success.Sum(x => x.AdminProfit),
+                    NetProfit = Math.Round(success.Sum(x => netByTxn.TryGetValue(x.TransactionMasterID, out var np) ? np : 0m), 2),
                     SuccessRate = Percent(success.Count, g.Count()),
                 };
             }).OrderByDescending(r => r.SuccessAmt).ToList();
@@ -479,10 +487,14 @@ namespace FintechApp.Services
         // ══════════════════════════════════════════════════════════════
         // Daily sale split by service kind
         // ══════════════════════════════════════════════════════════════
-        public async Task<(string fail, AnalyticsWrapper<DailyServiceSaleViewModel> data)> DailyServiceSale(
+        // Operator Sale by User: day × service × operator × user, for EVERY service. The old version
+        // summed eight hard-coded buckets (Mobile, DTH, Postpaid, ...) per day, so BBPS billers,
+        // Payout, Cash Deposit and any service added later never appeared, and there was no
+        // operator or user in it at all despite the name.
+        public async Task<(string fail, AnalyticsWrapper<OperatorUserSaleViewModel> data)> DailyServiceSale(
             TxnReportRequest request, int currentUserID, int currentUserTypeID)
         {
-            var wrapper = new AnalyticsWrapper<DailyServiceSaleViewModel>();
+            var wrapper = new AnalyticsWrapper<OperatorUserSaleViewModel>();
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail.Length > 0) return (fail, wrapper);
 
@@ -490,31 +502,39 @@ namespace FintechApp.Services
             var txns = (await LoadTransactions(scope, from, to)).Where(IsSuccess).ToList();
             if (txns.Count == 0) return (string.Empty, wrapper);
 
-            var buckets = await BuildServiceBuckets();
+            var services = (await _serviceRepo.GetAllServices()).ToDictionary(s => s.ServiceID, s => (s.Name ?? string.Empty).Trim());
+            var operators = (await _operatorRepo.GetAllOperators()).ToDictionary(o => o.OperatorID, o => (o.OperatorName ?? string.Empty).Trim());
+            var users = (await _userRepo.GetAllUsers()).ToDictionary(u => u.UserMasterID);
 
-            int id = 0;
-            var rows = txns.GroupBy(t => t.DateTime.Date).Select(g => new DailyServiceSaleViewModel
-            {
-                ID = ++id,
-                DOC = g.Key,
-                MobileSale = SumOf(g, buckets, Bucket.Mobile),
-                DTHSale = SumOf(g, buckets, Bucket.DTH),
-                PostPaid = SumOf(g, buckets, Bucket.PostPaid),
-                Electricity = SumOf(g, buckets, Bucket.Electricity),
-                MoneyTransfer = SumOf(g, buckets, Bucket.DMT),
-                ExpressMoneyTransfer = SumOf(g, buckets, Bucket.ExpressDMT),
-                AepsSale = SumOf(g, buckets, Bucket.AEPS),
-                PaymentGatewaySale = SumOf(g, buckets, Bucket.PaymentGateway),
-                TotalSale = g.Sum(t => t.Amount),
-            }).OrderByDescending(r => r.DOC).ToList();
-
-            for (int i = 0; i < rows.Count; i++) rows[i].ID = i + 1;
+            var rows = txns
+                .GroupBy(t => (Day: t.DateTime.Date, t.ServiceID, t.OperatorID, t.UserID))
+                .Select(g =>
+                {
+                    users.TryGetValue(g.Key.UserID, out var user);
+                    return new OperatorUserSaleViewModel
+                    {
+                        DOC = g.Key.Day,
+                        ServiceName = services.TryGetValue(g.Key.ServiceID, out var sn) && sn.Length > 0 ? sn : "Other",
+                        OperatorName = operators.TryGetValue(g.Key.OperatorID, out var on) && on.Length > 0 ? on : "—",
+                        FirmName = DisplayName(user),
+                        Role = user?.UserType?.UserType ?? string.Empty,
+                        Transactions = g.Count(),
+                        TotalSale = g.Sum(t => t.Amount),
+                    };
+                })
+                .OrderByDescending(r => r.DOC)
+                .ThenBy(r => r.ServiceName)
+                .ThenBy(r => r.OperatorName)
+                .ThenByDescending(r => r.TotalSale)
+                .ToList();
 
             wrapper.Count = rows.Count;
             wrapper.HeaderSummary = new Dictionary<string, object>
             {
                 ["Total Sale"] = rows.Sum(r => r.TotalSale),
-                ["Days"] = rows.Count,
+                ["Transactions"] = rows.Sum(r => r.Transactions),
+                ["Services"] = rows.Select(r => r.ServiceName).Distinct().Count(),
+                ["Users"] = rows.Select(r => r.FirmName).Distinct().Count(),
             };
             wrapper.list = Page(rows, request);
             return (string.Empty, wrapper);
@@ -990,6 +1010,8 @@ namespace FintechApp.Services
                 treatments[key] = await _commissionTax.Resolve(key.Svc, key.Op, key.Prov, 0, to ?? DateTime.Today);
             }
 
+            var providerProfiles = await LoadProviderTaxProfiles();
+
             var tdsByTxn = await _context.TransactionTDSDetails.AsNoTracking()
                 .Where(d => !d.IsDeleted)
                 .GroupBy(d => d.TransactionMasterID)
@@ -1012,55 +1034,21 @@ namespace FintechApp.Services
                 {
                     treatments.TryGetValue((t.ServiceID, t.OperatorID, t.ProviderID), out var tr);
 
-                    // The STAMP wins where there is one. It was written at settlement from the band
-                    // that priced this particular transaction, and a per-band decision — one slab
-                    // band inclusive, the next exempt — cannot be reproduced from a treatment
-                    // resolved per service/operator/provider. It is also the only figure that stays
-                    // right after somebody edits the rate card.
-                    if (t.ChargeGSTStampedOn != null)
+                    // Provider side and surcharge side, net of GST, read the same way by every
+                    // report (see ProviderSide / SurchargeSide for the order of authority).
+                    var (pn, pg) = ProviderSide(t, tr, ProfileFor(providerProfiles, t));
+                    providerNet += pn;
+                    gstOnComm += pg;
+                    var (scNet, scGst) = SurchargeSide(t, tr);
+                    surchargeNet += scNet;
+                    gstOnSurcharge += scGst;
+
+                    if (mode.Length == 0)
                     {
-                        providerNet += t.ProviderBaseCharge;
-                        gstOnComm += t.ProviderGSTAmount;
-
-                        if (t.RetailerCommission < 0m)
-                        {
-                            surchargeNet += Math.Abs(t.RetailerBaseCharge);
-                            gstOnSurcharge += Math.Abs(t.RetailerGST);
-                        }
-
-                        if (mode.Length == 0)
-                        {
-                            mode = string.IsNullOrWhiteSpace(t.RetailerGSTType) ? (tr?.TaxMode ?? string.Empty) : t.RetailerGSTType;
-                            basis = tr?.TaxBase ?? string.Empty;
-                        }
-                        continue;
+                        mode = t.ChargeGSTStampedOn != null && !string.IsNullOrWhiteSpace(t.RetailerGSTType)
+                            ? t.RetailerGSTType : (tr?.TaxMode ?? string.Empty);
+                        basis = tr?.TaxBase ?? string.Empty;
                     }
-
-                    if (tr == null) continue;
-
-                    // Nothing stamped — settled before the breakdown existed. Resolve the treatment
-                    // that applies and split as the report always did.
-                    //
-                    // The provider side. A NEGATIVE commission is a cost we pay the provider, and
-                    // the split stays signed: the GST inside it is input credit, not output tax.
-                    var split = _commissionTax.Split(t.ProviderCommission, tr, t.Amount);
-                    providerNet += split.NetCommission;
-                    gstOnComm += split.GST;
-
-                    // The surcharge the retailer paid us. It is quoted to them inclusive of tax
-                    // exactly as the provider's charge is, so it has to be split too — mixing a
-                    // net provider cost with a gross surcharge overstates profit by the tax inside
-                    // the surcharge. GST is on the charge itself, so the base is the charge even
-                    // where the service is configured GROSS for its commission.
-                    if (t.RetailerCommission < 0m)
-                    {
-                        var chargeTreatment = SurchargeTreatment(tr);
-                        var chargeSplit = _commissionTax.Split(Math.Abs(t.RetailerCommission), chargeTreatment, t.Amount);
-                        surchargeNet += chargeSplit.NetCommission;
-                        gstOnSurcharge += chargeSplit.GST;
-                    }
-
-                    if (mode.Length == 0) { mode = tr.TaxMode; basis = tr.TaxBase; }
                 }
 
                 // No settled transaction to read it off, so take the treatment that WOULD apply.
@@ -1073,9 +1061,8 @@ namespace FintechApp.Services
 
                 decimal retailerPaid = success.Where(x => x.RetailerCommission > 0).Sum(x => x.RetailerCommission);
                 decimal surcharge = Math.Abs(success.Where(x => x.RetailerCommission < 0).Sum(x => x.RetailerCommission));
-                decimal downline = retailerPaid
-                                 + success.Sum(x => x.DistributerCommission)
-                                 + success.Sum(x => x.SuperDistributerCommission);
+                // Commission actually paid out, every tier — the same reading as Profit & Loss.
+                decimal downline = success.Sum(PaidDownline);
 
                 return new DaybookViewModel
                 {
@@ -1231,6 +1218,7 @@ namespace FintechApp.Services
             var treatments = new Dictionary<(int Svc, int Op, int Prov), Responses.CommissionTax.CommissionTaxTreatment>();
             foreach (var key in txns.Select(t => (Svc: t.ServiceID, Op: t.OperatorID, Prov: t.ProviderID)).Distinct())
                 treatments[key] = await _commissionTax.Resolve(key.Svc, key.Op, key.Prov, 0, to ?? DateTime.Today);
+            var providerProfiles = await LoadProviderTaxProfiles();
 
             string groupBy = (request.GroupBy ?? string.Empty).Trim();
             bool dateWise = !(groupBy.EqualsIgnoreCase("Service")
@@ -1279,47 +1267,17 @@ namespace FintechApp.Services
                 {
                     treatments.TryGetValue((t.ServiceID, t.OperatorID, t.ProviderID), out var tr);
 
-                    if (t.ChargeGSTStampedOn != null)
-                    {
-                        // Settled since the breakdown existed: read what was stamped.
-                        providerNet += t.ProviderBaseCharge;
-                        // GST is a tax AMOUNT, never a direction, so the magnitude is taken here.
-                        // The columns say which way it goes: the downline figure is output tax we
-                        // owe, the provider figure is input credit we claim. Left signed, a charge
-                        // (stored negative) printed a negative tax, which reads as a refund.
-                        providerGst += Math.Abs(t.ProviderGSTAmount);
-                        downlineGst += Math.Abs(t.RetailerGST) + Math.Abs(t.DistributerGST) + Math.Abs(t.SuperDistributerGST);
-
-                        if (t.RetailerCommission < 0m)
-                        {
-                            surchargeNet += Math.Abs(t.RetailerBaseCharge);
-                            gstOnSurcharge += Math.Abs(t.RetailerGST);
-                        }
-                        continue;
-                    }
-
-                    if (tr == null)
-                    {
-                        // No stamp and no treatment configured. The quoted figure is all there is,
-                        // so it is counted as net - which is exactly what every report did for
-                        // every row before the treatments existed, so an unconfigured install is
-                        // no worse off than it was.
-                        providerNet += t.ProviderCommission;
-                        continue;
-                    }
-
-                    var split = _commissionTax.Split(t.ProviderCommission, tr, t.Amount);
-                    providerNet += split.NetCommission;
-                    providerGst += Math.Abs(split.GST);
-
-                    if (t.RetailerCommission < 0m)
-                    {
-                        var chargeTreatment = SurchargeTreatment(tr);
-                        var chargeSplit = _commissionTax.Split(Math.Abs(t.RetailerCommission), chargeTreatment, t.Amount);
-                        surchargeNet += chargeSplit.NetCommission;
-                        gstOnSurcharge += Math.Abs(chargeSplit.GST);
-                        downlineGst += Math.Abs(chargeSplit.GST);
-                    }
+                    // GST is a tax AMOUNT here, never a direction, so magnitudes are summed; the
+                    // column says which side it is on.
+                    var (pn, pg) = ProviderSide(t, tr, ProfileFor(providerProfiles, t));
+                    providerNet += pn;
+                    providerGst += Math.Abs(pg);
+                    var (sn, sg) = SurchargeSide(t, tr);
+                    surchargeNet += sn;
+                    gstOnSurcharge += sg;
+                    downlineGst += t.ChargeGSTStampedOn != null
+                        ? Math.Abs(t.RetailerGST) + Math.Abs(t.DistributerGST) + Math.Abs(t.SuperDistributerGST)
+                        : sg;
                 }
 
                 // Signed, as stored: positive = paid to that tier, negative = collected from them.
@@ -1334,6 +1292,9 @@ namespace FintechApp.Services
                     success.Where(x => x.RetailerCommission > 0).Sum(x => x.RetailerCommission)
                     + success.Where(x => x.DistributerCommission > 0).Sum(x => x.DistributerCommission)
                     + success.Where(x => x.SuperDistributerCommission > 0).Sum(x => x.SuperDistributerCommission);
+
+                decimal grossMargin = success.Sum(x => x.ProviderCommission) - (retailer + distributor + superDist);
+                decimal netProfit = providerNet - paidDownline + surchargeNet;
 
                 rows.Add(new ProfitLossViewModel
                 {
@@ -1350,9 +1311,16 @@ namespace FintechApp.Services
                     TotalGST = Math.Round(downlineGst, 2),
                     ProviderCommission = Math.Round(providerNet, 2),
                     ProviderGST = Math.Round(providerGst, 2),
-                    DiffCommission = Math.Round(providerNet - paidDownline + surchargeNet, 2),
-                    DiffGST = Math.Round(providerGst - downlineGst, 2),
-                    NetProfit = Math.Round(providerNet - paidDownline + surchargeNet - gstOnSurcharge, 2),
+                    // Gross margin, as booked per bill: provider commission less what the chain was
+                    // paid (signed - a surcharge collected counts for us). The Income report's
+                    // "Admin Commission".
+                    DiffCommission = Math.Round(grossMargin, 2),
+                    // What GST does to that margin: output tax inside a commission we earn or a
+                    // surcharge we collect, less input credit inside a charge we pay. Signed.
+                    DiffGST = Math.Round(netProfit - grossMargin, 2),
+                    // Diff Comm + Diff GST. Every side counted once, net of its GST - the surcharge
+                    // used to have its GST taken off twice, which turned DMT into a loss.
+                    NetProfit = Math.Round(netProfit, 2),
                 });
             }
 
@@ -1420,24 +1388,50 @@ namespace FintechApp.Services
         {
             if (rows.Count == 0) return;
 
-            var ledger = (await _ledgerRepo.GetAll())
-                .Where(e => !e.IsDeleted)
-                .Where(e => InScope(scope, e.UserID))
-                .OrderBy(e => e.DateTime).ThenBy(e => e.TransactionDetailID)
-                .ToList();
-            if (ledger.Count == 0) return;
+            // A balance is each user's LAST ledger row up to a moment, summed over the users in
+            // scope (SumPerUser). That is read from SQL per cut-off - one row per user - instead
+            // of loading the whole ledger table and walking it.
+            var usersWithLedger = (await _ledgerRepo.UserIdsWithLedger()).Where(id => InScope(scope, id)).ToHashSet();
+            if (usersWithLedger.Count == 0) return;
+
+            decimal SumInScope(Dictionary<int, decimal> lastByUser, ISet<int> ids)
+                => lastByUser.Where(kv => ids.Contains(kv.Key)).Sum(kv => kv.Value);
 
             if (dateWise)
             {
+                var days = rows.Where(r => r.Date != null).Select(r => r.Date!.Value.Date).Distinct().OrderBy(d => d).ToList();
+                if (days.Count == 0) return;
+
+                // Balance before the first day, then rolled forward one day at a time: a user's
+                // last row before day D+1 is their last row ON day D if they have one, else their
+                // last row before D.
+                var running = await _ledgerRepo.LastClosingPerUser(before: days[0]);
+                var dayLast = await _ledgerRepo.LastClosingPerUserPerDay(days[0], days[^1].AddDays(1));
+                var lastOnDay = dayLast.GroupBy(kv => kv.Key.day)
+                    .ToDictionary(g => g.Key, g => g.ToDictionary(kv => kv.Key.userId, kv => kv.Value));
+
+                var openingOf = new Dictionary<DateTime, decimal>();
+                var closingOf = new Dictionary<DateTime, decimal>();
+                for (DateTime d = days[0]; d <= days[^1]; d = d.AddDays(1))
+                {
+                    openingOf[d] = SumInScope(running, usersWithLedger);
+                    if (lastOnDay.TryGetValue(d, out var onDay))
+                        foreach (var kv in onDay) running[kv.Key] = kv.Value;
+                    closingOf[d] = SumInScope(running, usersWithLedger);
+                }
+
                 foreach (var row in rows)
                 {
                     if (row.Date == null) continue;
                     DateTime dayStart = row.Date.Value.Date;
-                    row.Opening = Math.Round(SumPerUser(ledger, e => e.DateTime < dayStart), 2);
-                    row.Closing = Math.Round(SumPerUser(ledger, e => e.DateTime < dayStart.AddDays(1)), 2);
+                    row.Opening = Math.Round(openingOf[dayStart], 2);
+                    row.Closing = Math.Round(closingOf[dayStart], 2);
                 }
                 return;
             }
+
+            var openingByUser = await _ledgerRepo.LastClosingPerUser(before: from);
+            var closingByUser = await _ledgerRepo.LastClosingPerUser(before: null, upTo: to);
 
             // User-wise: match each row back to its user through the same display name the row was
             // keyed on. Two users sharing a firm name are summed, which is also how they were
@@ -1449,29 +1443,20 @@ namespace FintechApp.Services
             foreach (var row in rows)
             {
                 if (!idsByName.TryGetValue(row.Group, out var ids)) continue;
-                var mine = ledger.Where(e => ids.Contains(e.UserID)).ToList();
+                // Only users of this line who are in scope and have a ledger at all.
+                var mine = ids.Where(usersWithLedger.Contains).ToHashSet();
                 if (mine.Count == 0) continue;
 
-                row.Opening = Math.Round(
-                    SumPerUser(mine, e => !from.HasValue || e.DateTime < from.Value), 2);
-                row.Closing = Math.Round(
-                    SumPerUser(mine, e => !to.HasValue || e.DateTime <= to.Value), 2);
+                row.Opening = Math.Round(SumInScope(openingByUser, mine), 2);
+                row.Closing = Math.Round(SumInScope(closingByUser, mine), 2);
             }
         }
 
-        /// <summary>
-        /// Sum, over every user who has one, of the LAST matching ledger entry's closing balance.
-        ///
-        /// A balance is a per-user running total, so the network's balance is the sum of each
-        /// user's latest entry - not the latest entry of the combined stream, which would report
-        /// one user's wallet as the whole network's.
-        /// </summary>
-        private static decimal SumPerUser(
-            List<Entities.TransactionDetails> ledger,
-            Func<Entities.TransactionDetails, bool> upTo)
-            => ledger.Where(upTo)
-                .GroupBy(e => e.UserID)
-                .Sum(g => g.Last().ClosingBalance);
+        // SumPerUser, as it was: the sum, over every user who has one, of the LAST matching ledger
+        // entry's closing balance. A balance is a per-user running total, so the network's balance
+        // is the sum of each user's latest entry - not the latest entry of the combined stream,
+        // which would report one user's wallet as the whole network's. Now read per cut-off from
+        // SQL by ITransactionDetailsRepository.LastClosingPerUser / LastClosingPerUserPerDay.
 
         private static string DisplayNameOf(Dictionary<int, UserMaster> users, int userId)
             => users.TryGetValue(userId, out var u) ? DisplayName(u) : $"User {userId}";
@@ -1562,6 +1547,132 @@ namespace FintechApp.Services
                 RateFromTaxEngine = source.RateFromTaxEngine,
             };
 
+        // ── Provider leg, net of GST — one reading for every report ────────────────────
+
+        /// <summary>
+        /// The active provider tax profiles (the provider side of commission tax — what we bill a
+        /// provider that pays us). Read once per report.
+        /// </summary>
+        private async Task<List<ProviderTaxProfile>> LoadProviderTaxProfiles()
+        {
+            try
+            {
+                return await _context.ProviderTaxProfiles.AsNoTracking()
+                    .Where(p => !p.IsDeleted && p.IsActive).ToListAsync();
+            }
+            catch (Exception ex)
+            {
+                // A database without patch 84 yet: report as before rather than fail.
+                new Logger().Write(ex);
+                return new List<ProviderTaxProfile>();
+            }
+        }
+
+        private static ProviderTaxProfile? ProfileFor(List<ProviderTaxProfile> profiles, TransactionMaster t)
+            => profiles.Where(p => p.ProviderID == t.ProviderID && (p.ServiceID == t.ServiceID || p.ServiceID == 0))
+                       .OrderByDescending(p => p.ServiceID).FirstOrDefault();
+
+        /// <summary>
+        /// What this transaction's provider commission is worth to us net of GST, and the GST in
+        /// it (signed like the commission: a charge we pay is negative and its GST is input credit).
+        ///
+        /// Order of authority:
+        ///  1. A provider tax profile. It is what we actually bill the provider: EXCLUSIVE means the
+        ///     GST is charged ON TOP and collected separately, so the whole commission is income
+        ///     (Pay1: ₹92.40 earns ₹92.40). INCLUSIVE carves the GST out of it.
+        ///  2. The settlement stamp — unless it stamped a zero for a commission that is not zero,
+        ///     which is a bill settled before its commission was known (the Pay1 backfill).
+        ///  3. The commission tax treatment.
+        ///  4. The quoted figure.
+        /// </summary>
+        private (decimal Net, decimal Gst) ProviderSide(
+            TransactionMaster t, Responses.CommissionTax.CommissionTaxTreatment? tr, ProviderTaxProfile? profile)
+        {
+            decimal p = t.ProviderCommission;
+
+            if (profile != null)
+            {
+                if (profile.GSTMode.EqualsIgnoreCase(StaticModels.CommissionTaxMode.Inclusive) && profile.GSTRatePercent > 0m)
+                {
+                    decimal net = Math.Round(p * 100m / (100m + profile.GSTRatePercent), 2);
+                    return (net, p - net);
+                }
+                return (p, 0m);
+            }
+
+            bool stampUsable = t.ChargeGSTStampedOn != null && !(t.ProviderBaseCharge == 0m && p != 0m);
+            if (stampUsable) return (t.ProviderBaseCharge, t.ProviderGSTAmount);
+
+            if (tr != null)
+            {
+                var split = _commissionTax.Split(p, tr, t.Amount);
+                return (split.NetCommission, split.GST);
+            }
+            return (p, 0m);
+        }
+
+        /// <summary>The surcharge a retailer paid us, net of the GST we owe on it, and that GST.</summary>
+        private (decimal Net, decimal Gst) SurchargeSide(TransactionMaster t, Responses.CommissionTax.CommissionTaxTreatment? tr)
+        {
+            if (t.RetailerCommission >= 0m) return (0m, 0m);
+            if (t.ChargeGSTStampedOn != null && t.RetailerBaseCharge != 0m)
+                return (Math.Abs(t.RetailerBaseCharge), Math.Abs(t.RetailerGST));
+            if (tr != null)
+            {
+                var s = _commissionTax.Split(Math.Abs(t.RetailerCommission), SurchargeTreatment(tr), t.Amount);
+                return (s.NetCommission, Math.Abs(s.GST));
+            }
+            return (Math.Abs(t.RetailerCommission), 0m);
+        }
+
+        /// <summary>Commission actually PAID to the network (a negative tier is a surcharge, income).</summary>
+        private static decimal PaidDownline(TransactionMaster t)
+            => Math.Max(0m, t.RetailerCommission) + Math.Max(0m, t.DistributerCommission) + Math.Max(0m, t.SuperDistributerCommission);
+
+        /// <inheritdoc />
+        public async Task<Dictionary<int, decimal>> NetProfitByService(IReadOnlyCollection<TransactionMaster> success, DateTime asOf)
+        {
+            var perTxn = await NetProfitPerTransaction(success, asOf);
+            return success.GroupBy(t => t.ServiceID).ToDictionary(g => g.Key,
+                g => Math.Round(g.Sum(t => perTxn.TryGetValue(t.TransactionMasterID, out var v) ? v : 0m), 2));
+        }
+
+        /// <inheritdoc />
+        public async Task<Dictionary<int, decimal>> NetProfitPerTransaction(IReadOnlyCollection<TransactionMaster> success, DateTime asOf)
+        {
+            var result = new Dictionary<int, decimal>();
+            var settled = success.Where(IsSuccess).ToList();
+            if (settled.Count == 0) return result;
+
+            var profiles = await LoadProviderTaxProfiles();
+            var treatments = new Dictionary<(int, int, int), Responses.CommissionTax.CommissionTaxTreatment>();
+            foreach (var key in settled.Select(t => (t.ServiceID, t.OperatorID, t.ProviderID)).Distinct())
+                treatments[key] = await _commissionTax.Resolve(key.Item1, key.Item2, key.Item3, 0, asOf);
+
+            foreach (var t in settled)
+            {
+                treatments.TryGetValue((t.ServiceID, t.OperatorID, t.ProviderID), out var tr);
+                result[t.TransactionMasterID] =
+                    ProviderSide(t, tr, ProfileFor(profiles, t)).Net - PaidDownline(t) + SurchargeSide(t, tr).Net;
+            }
+            return result;
+        }
+
+        /// <inheritdoc />
+        public async Task<Dictionary<int, decimal>> NetProfitForTransactionIds(IReadOnlyCollection<int> transactionIds, DateTime asOf)
+        {
+            var ids = transactionIds.Where(id => id > 0).Distinct().ToList();
+            var rows = new List<TransactionMaster>(ids.Count);
+            // Chunked: SQL Server caps a query at ~2,100 parameters, and a month is far more rows.
+            for (int i = 0; i < ids.Count; i += 2000)
+            {
+                var chunk = ids.Skip(i).Take(2000).ToList();
+                rows.AddRange(await _context.TransactionMasters.AsNoTracking()
+                    .Where(t => chunk.Contains(t.TransactionMasterID)).ToListAsync());
+            }
+            return await NetProfitPerTransaction(rows, asOf);
+        }
+
         /// <summary>
         /// May a caller of this user-type read the rate a given tier earns?
         ///
@@ -1630,13 +1741,8 @@ namespace FintechApp.Services
         private static bool IsFailed(TransactionMaster t) => FailStatuses.Contains(t.Status?.ToUpperInvariant());
         private static bool IsPending(TransactionMaster t) => PendingStatuses.Contains(t.Status?.ToUpperInvariant());
 
-        private static string DisplayName(UserMaster? u)
-        {
-            if (u == null) return string.Empty;
-            if (!string.IsNullOrWhiteSpace(u.FirmName)) return u.FirmName;
-            if (!string.IsNullOrWhiteSpace(u.PersonName)) return u.PersonName;
-            return u.MobileNumber ?? string.Empty;
-        }
+        // The admin account is the company itself, so reports name it "Admin" — see PartyName.
+        private static string DisplayName(UserMaster? u) => PartyName.Of(u);
 
         private static string Percent(decimal part, decimal whole)
             => whole == 0 ? "0%" : $"{(part / whole * 100):0.##}%";

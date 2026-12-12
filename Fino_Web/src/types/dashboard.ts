@@ -30,6 +30,8 @@ export interface DashboardData {
   TotalUserCommissionCount: number;
   AdminCommissionProfit: number;
   AdminSurchargeProfit: number;
+  /** Day's profit net of GST on both sides (the Profit & Loss figure). */
+  AdminNetProfit?: number;
   RofferComm: number;
   RofferTotal: number;
   RofferPer: string;

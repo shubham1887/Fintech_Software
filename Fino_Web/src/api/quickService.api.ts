@@ -17,6 +17,8 @@ export interface QuickService {
   /** Pinned but not usable right now (KYC pending / locked by the operator). */
   IsLocked: boolean;
   LockReason: string;
+  /** Not pinned: chosen from the user's most-used services. Saving the picker pins them. */
+  IsAuto?: boolean;
 }
 
 /** The most shortcuts one user may pin — mirrors UserQuickServiceService.MaxShortcuts. */

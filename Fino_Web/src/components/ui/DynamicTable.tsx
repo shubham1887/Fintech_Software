@@ -1,3 +1,4 @@
+import { isInternalField } from '@/lib/internalFields';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import { dateYmd, inr } from '@/lib/format';
@@ -12,6 +13,7 @@ type Row = Record<string, unknown>;
 const MONEY = /(amount|amt|balance|commission|charge|tds|gst|surcharge|opening|closing|credit|debit|price|\bfee\b|payable|discount|profit)/i;
 const DATEKEY = /(date|time)/i;
 const HIDE = /(password|hash|token|isdeleted|^id$|guid|secret)/i;
+const hidden = (k: string) => HIDE.test(k) || isInternalField(k);
 
 /** "TransactionMasterID" → "Transaction Master ID" */
 function humanize(key: string): string {
@@ -65,7 +67,7 @@ export function DynamicTable({
     const seen: string[] = [];
     for (const row of rows.slice(0, 8)) {
       for (const k of Object.keys(row)) {
-        if (!seen.includes(k) && !HIDE.test(k)) seen.push(k);
+        if (!seen.includes(k) && !hidden(k)) seen.push(k);
       }
     }
     return seen.slice(0, maxColumns);

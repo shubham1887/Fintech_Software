@@ -1,3 +1,5 @@
+import { isInternalField } from '@/lib/internalFields';
+
 type Row = Record<string, unknown>;
 
 function cell(value: unknown): string {
@@ -14,12 +16,15 @@ function cell(value: unknown): string {
  */
 export function exportToCsv(rows: Row[], filename: string, only?: string[]): void {
   if (!rows.length) return;
-  const keys = only ?? Array.from(
+  // Internal keys (UserID, WalletID, ProviderID, ...) and raw request/response blobs never go
+  // into a file, even when a screen lists them: an export leaves the building.
+  const keys = (only ?? Array.from(
     rows.reduce<Set<string>>((set, r) => {
       Object.keys(r).forEach((k) => set.add(k));
       return set;
     }, new Set()),
-  );
+  )).filter((k) => !isInternalField(k));
+  if (!keys.length) return;
   const csv = [keys.join(','), ...rows.map((r) => keys.map((k) => cell(r[k])).join(','))].join('\n');
   const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

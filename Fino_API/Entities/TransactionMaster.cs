@@ -64,6 +64,12 @@ namespace FintechApp.Entities
         [Column(TypeName = "decimal(18,5)")]
         public decimal ProviderCommission { get; set; }
 
+        /// <summary>TDS the provider deducts from <see cref="ProviderCommission"/> (Pay1: 2% under
+        /// 194H). Stamped on settlement from the provider's tax profile; 0 when it deducts none.
+        /// Not a cost — it is a tax credit claimed against our income tax (26AS).</summary>
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal ProviderTDS { get; set; }
+
         [Column(TypeName = "decimal(18,2)")]
         public decimal ProviderClosingBalance { get; set; }
 

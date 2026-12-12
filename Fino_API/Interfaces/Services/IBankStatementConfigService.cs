@@ -16,6 +16,13 @@ namespace FintechApp.Interfaces.Services
         Task<BankConfigView> GetBanks();
 
         /// <summary>
+        /// The providers and users a statement line can be about — names only. The reconciliation
+        /// desk has no grant on the provider master (its rows carry upstream credentials) or on
+        /// the user list, and without this its "which provider / whose deposit" pickers were empty.
+        /// </summary>
+        Task<object> GetParties();
+
+        /// <summary>
         /// Pull the company's bank accounts from Payment Modes → sub-modes, which is where the
         /// operator already maintains them (the accounts a retailer deposits into). Creates what is
         /// missing, refreshes name / account number / IFSC on what is linked, and never deletes:

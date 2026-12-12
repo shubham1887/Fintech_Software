@@ -7,6 +7,7 @@ namespace FintechApp.Responses.DMTBank
         public string DefaultIFSC { get; set; } = string.Empty;
         public bool IsActive { get; set; }
         public bool IsIMPS { get; set; }
+        public bool IsNEFT { get; set; }
         public DateTime DateTime { get; set; }
     }
 

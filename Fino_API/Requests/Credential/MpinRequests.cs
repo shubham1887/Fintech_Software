@@ -36,3 +36,13 @@ namespace FintechApp.Requests.Credential
         }
     }
 }
+
+namespace FintechApp.Requests.Credential
+{
+    /// <summary>The user's own "Use MPIN" switch; `Mpin` is the current MPIN, required both ways.</summary>
+    public class SetMpinEnabledRequest
+    {
+        public bool Enable { get; set; }
+        public string Mpin { get; set; } = string.Empty;
+    }
+}

@@ -67,6 +67,16 @@ namespace FintechApp.Helpers
                 a.IsDeleted = true;
                 a.UpdatedateTime = DateTime.UtcNow;
             }
+
+            // A provider-commission invoice holds its bills in its own table.
+            var providerLines = await context.ProviderInvoiceLines
+                .Where(a => !a.IsDeleted && headerIds.Contains(a.TaxInvoiceHeaderID))
+                .ToListAsync();
+            foreach (var a in providerLines)
+            {
+                a.IsDeleted = true;
+                a.UpdatedateTime = DateTime.UtcNow;
+            }
         }
     }
 }

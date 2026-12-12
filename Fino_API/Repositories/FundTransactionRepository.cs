@@ -11,41 +11,61 @@ namespace FintechApp.Repositories
     public class FundTransactionRepository : IFundTransactionRepository
     {
         private readonly ApplicationDbContext _context;
-        private readonly MemoryCacheProcessing<List<FundTransaction>> _listCache;
 
         public FundTransactionRepository(ApplicationDbContext context)
         {
             _context = context;
-            _listCache = new MemoryCacheProcessing<List<FundTransaction>>();
         }
+
+        // Read from the table on every call. This table grows with every fund request, so it is not
+        // held in memory: a whole-table cache was reloaded after every insert and kept growing.
+        private IQueryable<FundTransaction> Query() =>
+            _context.FundTransactions
+                .Include(f => f.Sender)
+                .Include(f => f.Receiver)
+                .Include(f => f.WalletMaster)
+                .Include(f => f.RequestTo)
+                .Include(f => f.Mode)
+                .Include(f => f.SubMode)
+                .Where(f => f.IsDelete == false)
+                .AsNoTracking();
 
         public async Task<List<FundTransaction>> GetAllFundTransactions()
         {
-            return _listCache.GetOrCreate(CacheKeys.AllFundTransactions, () =>
-            {
-                return _context.FundTransactions
-                    .Include(f => f.Sender)
-                    .Include(f => f.Receiver)
-                    .Include(f => f.WalletMaster)
-                    .Include(f => f.RequestTo)
-                    .Include(f => f.Mode)
-                    .Include(f => f.SubMode)
-                    .Where(f => f.IsDelete == false)
-                    .AsNoTracking()
-                    .ToList();
-            }) ?? new List<FundTransaction>();
+            return await Query().ToListAsync();
+        }
+
+        // Same query (and so the same joins) as GetAllFundTransactions, only the date is applied in
+        // SQL: the dashboard and Today's Summary need one day, not the table.
+        public async Task<List<FundTransaction>> GetByDocRange(DateTime from, DateTime toExclusive)
+        {
+            return await Query()
+                .Where(f => f.TransactionDOC >= from && f.TransactionDOC < toExclusive)
+                .ToListAsync();
+        }
+
+        public async Task<List<FundTransaction>> GetByIds(IReadOnlyCollection<int> ids)
+        {
+            if (ids.Count == 0) return new List<FundTransaction>();
+            var list = ids.ToList();
+            return await Query().Where(f => list.Contains(f.FundTransactionID)).ToListAsync();
+        }
+
+        public async Task<List<FundTransaction>> GetSelfLegsFrom(DateTime from)
+        {
+            return await Query()
+                .Where(f => f.SenderID == f.ReceiverID && f.SenderID > 0 && f.TransactionDOC >= from)
+                .ToListAsync();
         }
 
         public async Task<FundTransaction?> GetFundTransactionById(int fundTransactionId)
         {
-            var all = await GetAllFundTransactions();
-            return all.FirstOrDefault(f => f.FundTransactionID == fundTransactionId);
+            return await Query().FirstOrDefaultAsync(f => f.FundTransactionID == fundTransactionId);
         }
 
         public async Task<List<FundTransaction>> GetFundTransactions(GetFundTransactionRequest request)
         {
-            var all = await GetAllFundTransactions();
-            var query = all.AsQueryable();
+            var query = Query();
 
             if (request.FundTransactionID > 0)
                 query = query.Where(f => f.FundTransactionID == request.FundTransactionID);
@@ -59,11 +79,13 @@ namespace FintechApp.Repositories
             if (request.WalletID > 0)
                 query = query.Where(f => f.WalletID == request.WalletID);
 
+            // Plain == runs in SQL; Status/Type use a case-insensitive collation (CI_AS), so this
+            // matches the same rows the old in-memory OrdinalIgnoreCase comparison did.
             if (!string.IsNullOrEmpty(request.Status))
-                query = query.Where(f => f.Status.Equals(request.Status, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(f => f.Status == request.Status);
 
             if (!string.IsNullOrEmpty(request.Type))
-                query = query.Where(f => f.Type.Equals(request.Type, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(f => f.Type == request.Type);
 
             if (request.FromDate.HasValue)
                 query = query.Where(f => f.TransactionDOC >= request.FromDate.Value);
@@ -71,22 +93,20 @@ namespace FintechApp.Repositories
             if (request.ToDate.HasValue)
                 query = query.Where(f => f.TransactionDOC <= request.ToDate.Value);
 
-            return query.ToList();
+            return await query.ToListAsync();
         }
 
         public async Task<int> Insert(FundTransaction fundTransaction)
         {
             await _context.FundTransactions.AddAsync(fundTransaction);
             var result = await _context.SaveChangesAsync();
-
-            if (result > 0) ClearCache();
             return result;
         }
 
         public async Task<int> Update(FundTransaction fundTransaction)
         {
             // Copy the changed COLUMNS onto a freshly tracked row rather than DbSet.Update on the
-            // cached entity. The cached rows are loaded with Sender / Receiver / RequestTo included,
+            // entity the caller read. Those rows are loaded with Sender / Receiver / RequestTo included,
             // and Update paints that whole graph Modified — so approving a fund request also issued
             // UPDATEs against three UserMasters rows it had no business touching, and with several
             // of them in one save EF refused with "circular dependency ... Index { 'MobileNumber' }"
@@ -105,8 +125,6 @@ namespace FintechApp.Repositories
                 result = await _context.SaveChangesAsync();
                 _context.Entry(tracked).State = EntityState.Detached;
             }
-
-            if (result > 0) ClearCache();
             return result;
         }
 
@@ -114,23 +132,24 @@ namespace FintechApp.Repositories
         {
             _context.FundTransactions.Update(fundTransaction);  // Soft delete
             var result = await _context.SaveChangesAsync();
-
-            if (result > 0) ClearCache();
             return result;
         }
 
         public async Task<int> GetPendingRequestCount(int requestToId)
         {
-            var all = await GetAllFundTransactions();
-            return all.Count(f => f.RequestToID == requestToId && f.Status == "PROCESS" && f.Type == "TRANSFER_REQUEST");
+            return await _context.FundTransactions.AsNoTracking().CountAsync(f => f.IsDelete == false && f.RequestToID == requestToId && f.Status == "PROCESS" && f.Type == "TRANSFER_REQUEST");
         }
 
         public async Task<int> GetPendingReverseRequestCount(int requestToId)
         {
-            var all = await GetAllFundTransactions();
-            return all.Count(f => f.RequestToID == requestToId && f.Status == "PROCESS" && f.Type == "REVERSE_REQUEST");
+            return await _context.FundTransactions.AsNoTracking().CountAsync(f => f.IsDelete == false && f.RequestToID == requestToId && f.Status == "PROCESS" && f.Type == "REVERSE_REQUEST");
         }
 
-        private void ClearCache() => _listCache.Remove(CacheKeys.AllFundTransactions);
+        public async Task<int> GetPendingRaisedCount(int receiverId, string status, params string[] types)
+        {
+            return await _context.FundTransactions.AsNoTracking()
+                .CountAsync(f => f.IsDelete == false && f.ReceiverID == receiverId
+                    && f.Status == status && types.Contains(f.Type));
+        }
     }
 }

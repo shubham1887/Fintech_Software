@@ -114,7 +114,8 @@ namespace FintechApp.Providers
                 ProviderRequestID = string.IsNullOrWhiteSpace(context.ProviderRequestID)
                     ? txn.ProviderRequestID
                     : context.ProviderRequestID,
-                IPAddress = context.IPAddress
+                IPAddress = context.IPAddress,
+                ProviderID = txn.ProviderID > 0 ? txn.ProviderID : context.ProviderID
             });
 
             if (!rail.IsConfigured) return null;
@@ -180,6 +181,7 @@ namespace FintechApp.Providers
                 UserID = txn.UserID,
                 ProviderRequestID = txn.ProviderRequestID,
                 IPAddress = context.IPAddress,
+                Circle = txn.Circle ?? string.Empty,
                 ForceProviderID = context.ForceProviderID
             });
 

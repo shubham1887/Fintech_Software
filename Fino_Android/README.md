@@ -101,7 +101,8 @@ The switches worth knowing:
   scrolling (see "Scroll and speed" below). Turn it on only if you actually want it.
 - **`maintenance: true`** — the app will not open at all, just a message and a retry. Customers
   see that instead of a blank screen during downtime.
-- **`minVersionCode` + `forceUpdate`** — send users on older builds to the Play Store.
+- **`minVersionCode` + `forceUpdate`** — the older update switch, still honoured. New builds read `<portal>/app/version.json` instead and update themselves in-app (see deploy/ANDROID-AND-PUSH.txt, "Forced update").
+- **`requireLocation`** (default `true`) — the app will not open until location permission is granted and location is on. `locationIntervalMinutes` (default 10) is how often an open app reports its position.
 - **`blockScreenshots`** — blocks screenshots and screen recording (FLAG_SECURE) on screens
   showing money.
 - **`internalHosts`** — only these domains open inside the app. Every other link goes to a

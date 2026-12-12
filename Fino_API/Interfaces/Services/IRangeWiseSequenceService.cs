@@ -5,6 +5,7 @@ namespace FintechApp.Interfaces.Services
     public interface IRangeWiseSequenceService
     {
         Task<List<RangeWiseSequenceResponse>> GetAll();
+        Task<RangeWiseSetupResponse> GetSetup();
         Task<List<RangeWiseSequenceResponse>> GetByOperatorID(int operatorId);
         Task<RangeWiseSequenceResponse?> GetByID(int id);
         Task<string> Create(CreateRangeWiseSequenceRequest request);

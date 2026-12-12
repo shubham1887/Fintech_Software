@@ -8,6 +8,7 @@ namespace FintechApp.Requests.DMTBank
         public string DefaultIFSC { get; set; } = string.Empty;
         public bool IsActive { get; set; } = true;
         public bool IsIMPS { get; set; } = true;
+        public bool IsNEFT { get; set; } = true;
     }
 
     public class CreateDMTBankRequestValidator : AbstractValidator<CreateDMTBankRequest>

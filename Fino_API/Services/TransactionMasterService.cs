@@ -32,6 +32,20 @@ namespace FintechApp.Services
             return all.Select(MapToResponse).ToList();
         }
 
+        /// <summary>
+        /// The month runs from the 1st 00:00 to the last day 23:59:59.9999999 (the query's upper
+        /// bound is inclusive) and is summed in SQL.
+        ///
+        /// The report used to end the month at the LAST DAY 00:00, so the last day's sales were in
+        /// no month, and it loaded at most 10,000 transactions (newest first), so a busier month
+        /// silently lost its oldest ones from every total.
+        /// </summary>
+        public Task<List<GstAdminUserRow>> GstAdminByUser(int userId, int year, int month)
+        {
+            var from = new DateTime(year, month, 1);
+            return _repository.AggregateGstByUser(userId, from, from.AddMonths(1).AddTicks(-1));
+        }
+
         public async Task<TransactionResponse?> GetByID(int transactionMasterID)
         {
             var entity = await _repository.GetByID(transactionMasterID);

@@ -178,7 +178,7 @@ END;";
             {
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandTimeout = 0;
-                cmd.CommandText = $"BACKUP DATABASE [{database}] TO DISK = @path WITH COPY_ONLY, INIT{(compression ? ", COMPRESSION" : string.Empty)}, NAME = @label;";
+                cmd.CommandText = $"BACKUP DATABASE [{database.Replace("]", "]]")}] TO DISK = @path WITH COPY_ONLY, INIT{(compression ? ", COMPRESSION" : string.Empty)}, NAME = @label;";
                 cmd.Parameters.AddWithValue("@path", path);
                 cmd.Parameters.AddWithValue("@label", "Fino nightly backup");
                 await cmd.ExecuteNonQueryAsync();

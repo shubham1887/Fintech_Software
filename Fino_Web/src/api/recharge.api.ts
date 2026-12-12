@@ -13,6 +13,8 @@ export interface RechargePayload {
   param2?: string;
   param3?: string;
   customerName?: string;
+  /** Circle code of the number (detected or picked) — lapu-based providers route on it. */
+  circle?: string;
 }
 
 /** Settlement result returned by the recharge pipeline (shape is provider-dependent). */
@@ -39,6 +41,7 @@ export function doRecharge(p: RechargePayload) {
     Param2: p.param2 ?? '',
     Param3: p.param3 ?? '',
     BBPS_CustomerName: p.customerName ?? '',
+    Circle: p.circle ?? '',
     Latitude: '',
     Longitude: '',
   });

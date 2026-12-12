@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { AlertTriangle, Download, MoreVertical, Printer, Share2 } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
@@ -28,6 +27,7 @@ import {
 } from '@/components/report';
 import { pickIcon } from '@/components/layout/iconMap';
 import { txnState } from '@/lib/txnStatus';
+import { DMT_NAME, useDmtEnabled } from '@/lib/dmt';
 import type { TxnReportConfig } from './txnReportTypes';
 
 const LIST_PAGE = { IsActive: true, PageNumber: 1, PageSize: 500 };
@@ -73,7 +73,7 @@ interface Filters {
 
 function defaultFilters(config?: TxnReportConfig): Filters {
   return {
-    fromDate: apiDate(config?.defaultFromToday ? new Date() : subDays(new Date(), 7)),
+    fromDate: apiDate(new Date()),
     toDate: apiDate(new Date()),
     status: config?.defaultStatus ?? 'ALL',
     complaint: 'ALL',
@@ -197,12 +197,31 @@ function specificReason(message: string): string {
 
 /** Label of the built-in manual-settle row action (config.manualSettle). */
 const SETTLE_ACTION = 'Manual Success / Failed';
+/** Row actions a retailer never sees: the transaction log, the API-partner callback, the settle stubs. */
+const RETAILER_HIDDEN_ACTION = /\blog\b|callback|wrong\s*2\s*right|success\s*\/\s*(fail|refund)|without\s*status/i;
+
+/** Name on top, its detail (mobile, IFSC) beneath it — one identity per cell. */
+function stackedCell(key: string, subKey: string) {
+  return (row: Record<string, unknown>) => {
+    const main = getField(row, key);
+    const sub = getField(row, subKey);
+    const has = (v: unknown) => v !== null && v !== undefined && String(v).trim() !== '';
+    if (!has(main) && !has(sub)) return <span className="text-slate-300">—</span>;
+    return (
+      <div className="leading-tight">
+        <div className="font-medium text-slate-800">{has(main) ? String(main) : '—'}</div>
+        {has(sub) && <div className="mt-0.5 text-xs tabular-nums text-slate-500">{String(sub)}</div>}
+      </div>
+    );
+  };
+}
 
 export function TxnReportScreen({ title, subtitle, config }: { title: string; subtitle?: string; config: TxnReportConfig }) {
   const toast = useToast();
   const qc = useQueryClient();
   const brand = useBrand();
   const userTypeId = Number(loadSession()?.user?.UserTypeID ?? 0);
+  const dmtOn = useDmtEnabled();
   const currentUserId = Number(loadSession()?.user?.UserID ?? 0);
   const f = config.filters ?? {};
   const showUser = Boolean(f.user) && ADMIN_ROLES.includes(userTypeId);
@@ -328,8 +347,11 @@ export function TxnReportScreen({ title, subtitle, config }: { title: string; su
     [allOperators, draft.serviceId],
   );
   const columns = useMemo(
-    () => config.columns.filter((c) => !c.roles || c.roles.includes(userTypeId)),
-    [config.columns, userTypeId],
+    () =>
+      config.columns.filter(
+        (c) => (!c.roles || c.roles.includes(userTypeId)) && (dmtOn || !DMT_NAME.test(c.label)),
+      ),
+    [config.columns, userTypeId, dmtOn],
   );
   // The config's report columns, expressed as the shared report table's columns. Money columns are
   // marked so the common totals footer picks them up without every report config repeating itself.
@@ -343,6 +365,7 @@ export function TxnReportScreen({ title, subtitle, config }: { title: string; su
       // against what was charged, which is the figure anyone reconciling the page wants.
       total: c.type === 'money' || c.type === 'signedMoney' || c.type === 'plusMinusMoney',
       totalMode: c.totalMode,
+      render: c.subKey ? stackedCell(c.key, c.subKey) : undefined,
     })),
     [columns],
   );
@@ -360,7 +383,9 @@ export function TxnReportScreen({ title, subtitle, config }: { title: string; su
   const visibleKeys = useMemo<string[] | null>(
     () => (FULL_ROW_ROLES.includes(userTypeId)
       ? null
-      : columns.filter((c) => c.type !== 'serial' && c.key !== '_serial').map((c) => c.key)),
+      : columns
+        .filter((c) => c.type !== 'serial' && c.key !== '_serial')
+        .flatMap((c) => (c.subKey ? [c.key, c.subKey] : [c.key]))),
     [columns, userTypeId],
   );
   const detailEntries = useMemo<Array<[string, unknown]>>(() => {
@@ -374,11 +399,19 @@ export function TxnReportScreen({ title, subtitle, config }: { title: string; su
   // The config's own labels are display-only stubs; the settle entry is a real, wired action.
   // "Status Check" is only offered where the report names an endpoint to ask the provider with —
   // listing it otherwise just reopened the log under a second name.
+  const isRetailerViewer = userTypeId === UserTypeCode.Retailer;
   const rowActionLabels = useMemo(() => {
     let labels = config.actions ?? [];
     if (!config.statusCheckEndpoint) labels = labels.filter((l) => !/status\s*check/i.test(l));
+    // A retailer's report keeps only what a counter can act on (Print, Complaint, Status Check).
+    // "Log" opened a panel with nothing in it for them (provider and API logs are admin / API-user
+    // rows), "Hit Callback" is an API-partner action, and the settle entries are the operator's.
+    if (isRetailerViewer) {
+      labels = labels.filter((l) => !RETAILER_HIDDEN_ACTION.test(l));
+      return labels;
+    }
     return config.manualSettle ? [...labels, SETTLE_ACTION] : labels;
-  }, [config.actions, config.manualSettle, config.statusCheckEndpoint]);
+  }, [config.actions, config.manualSettle, config.statusCheckEndpoint, isRetailerViewer]);
 
   // Searching used to give no feedback at all: a search that matched nothing looked identical to a
   // search that had not run yet, and the API's reason for an empty result ("no slab assigned",
@@ -632,7 +665,7 @@ export function TxnReportScreen({ title, subtitle, config }: { title: string; su
         endpoint={config.statusCheckEndpoint ?? ''}
         onClose={() => setStatusCheckRow(null)}
         onChecked={() => void qc.invalidateQueries({ queryKey: ['txn', config.endpoint] })}
-        onViewLog={(id) => { setStatusCheckRow(null); setLogTxnId(id); }}
+        onViewLog={isRetailerViewer ? undefined : (id) => { setStatusCheckRow(null); setLogTxnId(id); }}
       />
 
       <ReceiptModal row={receiptRow} brand={{ appName: brand.appName, logoUrl: brand.logoUrl }} onClose={() => setReceiptRow(null)} />
@@ -776,7 +809,8 @@ function StatusCheckModal({
   endpoint: string;
   onClose: () => void;
   onChecked: () => void;
-  onViewLog: (id: number) => void;
+  /** Absent for a retailer, who has no transaction log to read. */
+  onViewLog?: (id: number) => void;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -848,7 +882,7 @@ function StatusCheckModal({
         )}
 
         <div className="flex justify-end gap-2">
-          {id > 0 && (
+          {id > 0 && onViewLog && (
             <Button type="button" variant="ghost" onClick={() => onViewLog(id)}>View log</Button>
           )}
           <Button type="button" variant="outline" onClick={onClose}>Close</Button>

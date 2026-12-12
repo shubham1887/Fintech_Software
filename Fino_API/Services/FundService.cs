@@ -5,6 +5,7 @@ using FintechApp.Interfaces.Services;
 using FintechApp.Requests.Fund;
 using FintechApp.Responses.Fund;
 using FintechApp.StaticModels;
+using Microsoft.EntityFrameworkCore;
 
 namespace FintechApp.Services
 {
@@ -296,9 +297,16 @@ namespace FintechApp.Services
                     : null;
 
                 return parent != null
-                    ? $"Credit can only be given to a user directly under you. {receiver.FirmName} reports to {parent.FirmName}, so that credit has to come from {parent.FirmName}."
+                    ? $"Credit can only be given to a user directly under you. {receiver.FirmName} reports to {PartyName.Of(parent)}, so that credit has to come from {PartyName.Of(parent)}."
                     : "Credit can only be given to a user directly under you.";
             }
+
+            // The giver needs the facility too when the admin hands it out user by user: a
+            // distributor the admin did not pick cannot run a credit book of their own. The admin
+            // (no parent) always has it.
+            var sender = await _userRepository.GetUserById(senderID);
+            if (sender != null && sender.UserTypeID != UserTypeCode.Admin && !await _outstanding.IsUserEnabled(senderID))
+                return $"Cash collection (credit) is not enabled for {sender.FirmName}. An admin can enable it under Funds → Outstanding.";
 
             return StatusType.Ok;
         }
@@ -1755,15 +1763,29 @@ namespace FintechApp.Services
                 }
                 int scopeUser = request.UserID > 0 && (isAdmin || reach!.Contains(request.UserID)) ? request.UserID : 0;
 
-                var txns = await _transactionMasterRepository.GetAll(scopeUser, string.Empty, string.Empty, from, to, 1, int.MaxValue);
+                // Only AEPS-wallet payouts, in reach and of the asked status - narrowed IN SQL (the
+                // status column is case-insensitive, as the comparison here was) rather than
+                // loading every transaction of the range to pick them out.
+                int aepsWallet = (int)WalletCode.AEPS;
+                var payoutIdList = payoutIds.ToList();
+                var query = _transactionMasterRepository.Query(scopeUser, string.Empty, from, to)
+                    .Where(x => x.WalletID == aepsWallet && payoutIdList.Contains(x.ServiceID));
+                if (reach != null)
+                {
+                    var reachList = reach.ToList();
+                    query = query.Where(x => reachList.Contains(x.UserID));
+                }
+                if (IsRealFilter(request.Status))
+                {
+                    string status = request.Status;
+                    query = query.Where(x => x.Status == status);
+                }
+                var txns = await query.OrderByDescending(x => x.DateTime).ToListAsync();
                 string aepsName = walletNames.TryGetValue((int)WalletCode.AEPS, out var an) ? an : "AEPS";
                 var users = (await _userRepository.GetAllUsers()).ToDictionary(u => u.UserMasterID, u => u);
 
                 foreach (var x in txns)
                 {
-                    if (x.WalletID != (int)WalletCode.AEPS || !payoutIds.Contains(x.ServiceID)) continue;
-                    if (reach != null && !reach.Contains(x.UserID)) continue;
-                    if (IsRealFilter(request.Status) && !x.Status.Equals(request.Status, StringComparison.OrdinalIgnoreCase)) continue;
 
                     users.TryGetValue(x.UserID, out var u);
                     string bene = !string.IsNullOrWhiteSpace(x.DMT_BeneficiaryName) ? x.DMT_BeneficiaryName : x.ConsumerNumber;

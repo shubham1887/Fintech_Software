@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { KeyRound, LogOut } from 'lucide-react';
-import { getMpinStatus, verifyMpin } from '@/api/security.api';
+import { getMpinStatus, setMpin, verifyMpin } from '@/api/security.api';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -25,7 +24,6 @@ const VERIFIED_KEY = 'fino.mpin.verified';
 
 export function MpinGate({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth();
-  const navigate = useNavigate();
 
   // 'checking' until we know the status; 'pass' when nothing is required or it is satisfied;
   // 'enter' when we must collect the PIN; 'setup' when one is required but not set.
@@ -33,6 +31,7 @@ export function MpinGate({ children }: { children: ReactNode }) {
     sessionStorage.getItem(VERIFIED_KEY) === '1' ? 'pass' : 'checking',
   );
   const [pin, setPin] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const asked = useRef(false);
@@ -63,7 +62,20 @@ export function MpinGate({ children }: { children: ReactNode }) {
 
   async function submit() {
     if (!/^\d{4,6}$/.test(pin)) { setError('Enter your 4–6 digit MPIN.'); return; }
+    if (phase === 'setup' && pin !== confirm) { setError('MPIN and confirm MPIN do not match.'); return; }
     setBusy(true); setError('');
+    if (phase === 'setup') {
+      // Required (admin switch) but never set: set it here — there is no way past without one.
+      try {
+        const res = await setMpin({ NewMpin: pin, ConfirmMpin: confirm, Enable: false });
+        if (!res.ok) { setError(res.message || 'Could not save the MPIN.'); return; }
+        try { sessionStorage.setItem(VERIFIED_KEY, '1'); } catch { /* private mode */ }
+        setPhase('pass');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not save the MPIN.');
+      } finally { setBusy(false); }
+      return;
+    }
     try {
       const res = await verifyMpin(pin);
       if (!res.ok) { setError(res.message || 'Incorrect MPIN.'); return; }
@@ -103,23 +115,34 @@ export function MpinGate({ children }: { children: ReactNode }) {
           </p>
         </div>
 
-        {phase === 'setup' ? (
-          <Button className="w-full" onClick={() => { sessionStorage.setItem(VERIFIED_KEY, '1'); setPhase('pass'); navigate('/s/AccountSecurity'); }}>Set MPIN now</Button>
-        ) : (
+        {(
           <div className="space-y-3">
             <Input
-              label="MPIN"
+              label={phase === 'setup' ? 'New MPIN' : 'MPIN'}
               type="password"
               inputMode="numeric"
               autoFocus
               maxLength={6}
               placeholder="••••"
               value={pin}
-              error={error || undefined}
+              error={phase === 'setup' ? undefined : error || undefined}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && phase !== 'setup') submit(); }}
             />
-            <Button className="w-full" onClick={submit} loading={busy}>Unlock</Button>
+            {phase === 'setup' && (
+              <Input
+                label="Confirm MPIN"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="••••"
+                value={confirm}
+                error={error || undefined}
+                onChange={(e) => setConfirm(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+              />
+            )}
+            <Button className="w-full" onClick={submit} loading={busy}>{phase === 'setup' ? 'Set MPIN & continue' : 'Unlock'}</Button>
           </div>
         )}
 

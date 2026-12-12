@@ -21,5 +21,8 @@ namespace FintechApp.Entities
 
         [DefaultValue(true)]
         public bool IsIMPS { get; set; } = true;
+
+        [DefaultValue(true)]
+        public bool IsNEFT { get; set; } = true;
     }
 }

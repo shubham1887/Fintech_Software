@@ -9,6 +9,9 @@ namespace FintechApp.Requests.Credential
         public string FingerPrint { get; set; } = string.Empty;
         public string AppVersion { get; set; } = string.Empty;
         public int Pin { get; set; }
+        // Where the sign-in is happening. Required when Security:Login:RequireLocation is on.
+        public string Latitude { get; set; } = string.Empty;
+        public string Longitude { get; set; } = string.Empty;
     }
 
     public class VerifyTwoFARequest
@@ -19,6 +22,8 @@ namespace FintechApp.Requests.Credential
         public string DeviceID { get; set; } = string.Empty;
         public string FingerPrint { get; set; } = string.Empty;
         public string TwoFAPasscode { get; set; } = string.Empty;
+        public string Latitude { get; set; } = string.Empty;
+        public string Longitude { get; set; } = string.Empty;
     }
 
     public class ForgotPasswordCredentialRequest

@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { History, RefreshCw, Search } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { getField } from '@/lib/row';
@@ -45,7 +44,7 @@ const TIER_LABEL: Record<string, string> = {
 export function SlabAuditScreen({ def }: CustomScreenProps) {
   // A month back by default: a commission dispute is usually about the last cycle, and an
   // unbounded first load on an append-only table is the one query that gets slower every week.
-  const [fromDate, setFromDate] = useState(() => apiDate(subDays(new Date(), 30)));
+  const [fromDate, setFromDate] = useState(() => apiDate(new Date()));
   const [toDate, setToDate] = useState(() => apiDate(new Date()));
   const [filters, setFilters] = useState({ FromDate: '', ToDate: '' });
   const [page, setPage] = useState(1);

@@ -15,7 +15,12 @@ namespace FintechApp.Responses.Beneficiary
         public string SenderGUID { get; set; } = string.Empty;
         public string BeneficiaryGUID { get; set; } = string.Empty;
         public string SenderMobile { get; set; } = string.Empty;
+        /// <summary>Activated (OTP done, or no OTP on this rail) — what gates sending money.</summary>
         public bool IsVerified { get; set; }
+        /// <summary>The bank account was penny-drop verified (bank-returned name) when added.</summary>
+        public bool IsAccountVerified { get; set; }
+        /// <summary>This install activates beneficiaries by OTP (pure DMT). False on payout DMT.</summary>
+        public bool OtpRequired { get; set; } = true;
     }
 
     public class CheckBranchResponse

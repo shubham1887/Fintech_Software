@@ -37,9 +37,9 @@ namespace FintechApp.Services
                 WhatsAppURL = request.WhatsAppURL,
                 APIName = request.APIName,
                 IsActive = request.IsActive,
-                MethodType = request.MethodType,
+                MethodType = string.IsNullOrWhiteSpace(request.MethodType) ? "GET" : request.MethodType,
                 HeaderJson = request.HeaderJson,
-                MethodTypeWhatsApp = request.MethodTypeWhatsApp,
+                MethodTypeWhatsApp = string.IsNullOrWhiteSpace(request.MethodTypeWhatsApp) ? "GET" : request.MethodTypeWhatsApp,
                 HeaderJsonWhatsApp = request.HeaderJsonWhatsApp,
                 MobileWithOrWithout91 = request.MobileWithOrWithout91,
                 SMSOTPURL = request.SMSOTPURL,
@@ -61,9 +61,9 @@ namespace FintechApp.Services
             entity.WhatsAppURL = request.WhatsAppURL;
             entity.APIName = request.APIName;
             entity.IsActive = request.IsActive;
-            entity.MethodType = request.MethodType;
+            entity.MethodType = string.IsNullOrWhiteSpace(request.MethodType) ? "GET" : request.MethodType;
             entity.HeaderJson = request.HeaderJson;
-            entity.MethodTypeWhatsApp = request.MethodTypeWhatsApp;
+            entity.MethodTypeWhatsApp = string.IsNullOrWhiteSpace(request.MethodTypeWhatsApp) ? "GET" : request.MethodTypeWhatsApp;
             entity.HeaderJsonWhatsApp = request.HeaderJsonWhatsApp;
             entity.MobileWithOrWithout91 = request.MobileWithOrWithout91;
             entity.SMSOTPURL = request.SMSOTPURL;

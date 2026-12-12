@@ -30,7 +30,9 @@ import { useBrand } from '@/theme/BrandProvider';
 import { loadSession } from '@/lib/storage';
 import { Spinner } from '@/components/ui/Spinner';
 import { cn } from '@/lib/cn';
+import { sanitizeHtml } from '@/lib/sanitizeHtml';
 import { BrandLockup } from '@/components/ui/BrandMark';
+import { LEGAL_PAGES, LegalPage, legalKeyForSlug } from '@/site/LegalPages';
 
 /** Icon names the builder offers for feature items. */
 const FEATURE_ICONS: Record<string, LucideIcon> = {
@@ -108,7 +110,9 @@ export default function PublicSite() {
       : slug
         ? pages.find((p) => p.slug === slug)
         : pages.find((p) => p.slug === 'home') ?? menuPages[0] ?? pages[0];
-  const notFound = !isLoading && !page && pages.length > 0 && segments.length > 0;
+  // Built-in legal pages, used only when the Website Builder has no page of the same slug.
+  const legalKey = !page && segments.length === 1 ? legalKeyForSlug(slug) : undefined;
+  const notFound = !isLoading && !page && !legalKey && pages.length > 0 && segments.length > 0;
 
   const sections = useMemo(() => (page ? parseSections(page.sectionsJson) : []), [page]);
 
@@ -180,7 +184,9 @@ export default function PublicSite() {
       </header>
 
       {/* ---------------------------------------------------------- body */}
-      {isLoading ? (
+      {legalKey ? (
+        <LegalPage key={legalKey} which={legalKey} />
+      ) : isLoading ? (
         <div className="grid min-h-[60vh] place-items-center">
           <Spinner className="size-7 text-brand-500" />
         </div>
@@ -189,7 +195,9 @@ export default function PublicSite() {
       ) : !page ? (
         <ComingSoon appName={appName} />
       ) : (
-        <main>
+        // Keyed by page: "/" and "/services" render the same PublicSite instance, so without this
+        // the home hero kept its slide index (e.g. 2) on a one-slide page and crashed to a blank screen.
+        <main key={page.id}>
           {sections.length === 0 ? (
             <ComingSoon appName={appName} note="This page has no content yet." />
           ) : (
@@ -200,20 +208,19 @@ export default function PublicSite() {
 
       {/* ---------------------------------------------------------- footer */}
       <footer className="border-t border-slate-100 bg-slate-50">
-        <div className="mx-auto flex max-w-6xl flex-col items-center gap-3 px-4 py-8 text-center sm:flex-row sm:justify-between sm:text-left">
+        {/* One row: copyright on the left, legal links on the right (stacked + centred on phones).
+            Site pages already live in the navbar, so they are not repeated here. */}
+        <div className="mx-auto flex max-w-6xl flex-col items-center gap-4 px-4 py-7 text-center sm:px-6 md:flex-row md:justify-between md:text-left">
           <p className="text-sm text-slate-500">
             © {new Date().getFullYear()} {appName}. All rights reserved.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            {menuPages.map((p) => (
-              <Link key={p.id} to={hrefFor(p)} className="text-sm text-slate-500 hover:text-brand-600">
+          <nav className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2" aria-label="Legal">
+            {LEGAL_PAGES.map((p) => (
+              <Link key={p.key} to={`/${p.slug}`} className="text-sm text-slate-500 transition-colors hover:text-brand-600">
                 {p.title}
               </Link>
             ))}
-            <Link to="/login" className="text-sm font-medium text-brand-600 hover:text-brand-700">
-              Partner login
-            </Link>
-          </div>
+          </nav>
         </div>
       </footer>
     </div>
@@ -294,7 +301,7 @@ function SectionBlock({ section }: { section: Section }) {
               {section.html && (
                 <div
                   className="prose-site text-slate-600 [&_a]:text-brand-600 [&_h3]:font-display [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:text-slate-900 [&_li]:my-1 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
-                  dangerouslySetInnerHTML={{ __html: section.html }}
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(section.html) }}
                 />
               )}
             </div>
@@ -341,7 +348,7 @@ function SectionBlock({ section }: { section: Section }) {
     case 'html':
       return (
         <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-          <div dangerouslySetInnerHTML={{ __html: section.html }} />
+          <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(section.html) }} />
         </section>
       );
     case 'contact':
@@ -385,7 +392,8 @@ function HeroSection({ slides }: { slides: HeroSlide[] }) {
   const { appName, tagline } = useBrand();
   const [index, setIndex] = useState(0);
   const count = slides.length;
-  const active = slides[index];
+  // Never index past the slides we have (a stale index must not take the whole page down).
+  const active = slides[count ? index % count : 0];
 
   useEffect(() => {
     if (count < 2) return;

@@ -30,6 +30,7 @@ import { UISettingsScreen } from './UISettingsScreen';
 import { WebsiteBuilderScreen } from './WebsiteBuilderScreen';
 import { VirtualBalanceScreen } from './VirtualBalanceScreen';
 import { SlabAssignScreen } from './SlabAssignScreen';
+import { SlabMasterScreen } from './SlabMasterScreen';
 import { SlabDelegationScreen } from './SlabDelegationScreen';
 import { SlabAuditScreen } from './SlabAuditScreen';
 import { ProviderHubScreen } from './ProviderHubScreen';
@@ -43,11 +44,14 @@ import { PendingQueueHubScreen } from './PendingQueueHubScreen';
 import { BulkActionScreen } from './BulkActionScreen';
 import { MessageSettingScreen } from './MessageSettingScreen';
 import { MessagingSetupScreen } from './MessagingSetupScreen';
+import { DmtBankScreen } from './DmtBankScreen';
+import { AddOperatorScreen } from './AddOperatorScreen';
 import { ComplaintsScreen } from './ComplaintsScreen';
 import { SecurityScreen } from './SecurityScreen';
 import { TicketsScreen } from './TicketsScreen';
 import { NotificationsScreen } from './NotificationsScreen';
 import { AlertComposerScreen } from './AlertComposerScreen';
+import { WhatsAppScreen } from './WhatsAppScreen';
 import { ProviderLogScreen } from './ProviderLogScreen';
 import { MessageRulesScreen } from './MessageRulesScreen';
 import { SmsLogScreen } from './SmsLogScreen';
@@ -59,6 +63,7 @@ import { TaxSimulatorScreen } from './TaxSimulatorScreen';
 import { AdminLedgerScreen } from './AdminLedgerScreen';
 import { PurchaseReportScreen } from './PurchaseReportScreen';
 import { DMTSettingScreen } from './DMTSettingScreen';
+import { DmtRangeRoutingScreen } from './DmtRangeRoutingScreen';
 import { KeySettingScreen } from './KeySettingScreen';
 import { InvoiceSettingsScreen } from './InvoiceSettingsScreen';
 import { TaxInvoicesScreen } from './TaxInvoicesScreen';
@@ -76,6 +81,7 @@ import { TrialBalanceScreen } from './TrialBalanceScreen';
 import { BankReconScreen } from './BankReconScreen';
 import { PartyStateScreen } from './PartyStateScreen';
 import { CommissionTaxScreen } from './CommissionTaxScreen';
+import { ProviderTaxScreen } from './ProviderTaxScreen';
 import { TdsSettingScreen } from './TdsSettingScreen';
 import { TdsReportScreen } from './TdsReportScreen';
 import { GstCollectionScreen } from './GstCollectionScreen';
@@ -87,6 +93,7 @@ import { KycApprovalsScreen } from './KycApprovalsScreen';
 import { VerificationDocumentsScreen } from './VerificationDocumentsScreen';
 import { UserAliasScreen } from './UserAliasScreen';
 import { LoginHistoryScreen } from './LoginHistoryScreen';
+import { UserLocationsScreen } from './UserLocationsScreen';
 import { SubscriptionPlansScreen } from './SubscriptionPlansScreen';
 import { ServiceSubscriptionScreen } from './ServiceSubscriptionScreen';
 import DmtPage from '@/pages/DmtPage';
@@ -113,6 +120,7 @@ const CUSTOM_SCREENS: Record<string, ComponentType<CustomScreenProps>> = {
   websiteBuilder: WebsiteBuilderScreen,
   virtualBalance: VirtualBalanceScreen,
   slabAssign: SlabAssignScreen,
+  slabMaster: SlabMasterScreen,
   slabDelegation: SlabDelegationScreen,
   slabAudit: SlabAuditScreen,
   providerHub: ProviderHubScreen,
@@ -129,11 +137,14 @@ const CUSTOM_SCREENS: Record<string, ComponentType<CustomScreenProps>> = {
   bulkAction: BulkActionScreen,
   messageSetting: MessageSettingScreen,
   messagingSetup: MessagingSetupScreen,
+  dmtBanks: DmtBankScreen,
+  addOperator: AddOperatorScreen,
   complaints: ComplaintsScreen,
   security: SecurityScreen,
   tickets: TicketsScreen,
   notifications: NotificationsScreen,
   alertComposer: AlertComposerScreen,
+  whatsapp: WhatsAppScreen,
   providerLog: ProviderLogScreen,
   messageRules: MessageRulesScreen,
   smsLog: SmsLogScreen,
@@ -143,6 +154,7 @@ const CUSTOM_SCREENS: Record<string, ComponentType<CustomScreenProps>> = {
   adminLedger: AdminLedgerScreen,
   purchaseReport: PurchaseReportScreen,
   dmtSetting: DMTSettingScreen,
+  dmtRangeRouting: DmtRangeRoutingScreen,
   keySettings: KeySettingScreen,
   invoiceSettings: InvoiceSettingsScreen,
   taxInvoices: TaxInvoicesScreen,
@@ -160,6 +172,7 @@ const CUSTOM_SCREENS: Record<string, ComponentType<CustomScreenProps>> = {
   gstReturns: GstMonthScreen,
   partyState: PartyStateScreen,
   commissionTax: CommissionTaxScreen,
+  providerTax: ProviderTaxScreen,
   tdsSetting: TdsSettingScreen,
   tdsMonthlyReport: TdsReportScreen,
   gstCollection: GstCollectionScreen,
@@ -171,6 +184,7 @@ const CUSTOM_SCREENS: Record<string, ComponentType<CustomScreenProps>> = {
   verificationDocuments: VerificationDocumentsScreen,
   userAlias: UserAliasScreen,
   loginHistory: LoginHistoryScreen,
+  userLocations: UserLocationsScreen,
   subscriptionPlans: SubscriptionPlansScreen,
   serviceSubscription: ServiceSubscriptionScreen,
   dmt: DmtPage,

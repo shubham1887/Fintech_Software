@@ -214,6 +214,18 @@ namespace FintechApp.Repositories
         /// Switch the two-step-verification flag, touching nothing else on the row.
         /// Clears the user cache so the very next sign-in reads the new value.
         /// </summary>
+        public async Task<bool> SetMpin(int userId, string? mpinHash, bool? enabled)
+        {
+            var user = await _context.UserMasters.FindAsync(userId);
+            if (user == null) return false;
+            if (mpinHash != null) user.MpinHash = mpinHash;
+            if (enabled.HasValue) user.IsMpinEnabled = enabled.Value;
+            user.UpdatedateTime = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+            ClearUserCache();
+            return true;
+        }
+
         public async Task<bool> SetTwoFactorEnabled(int userId, bool enabled)
         {
             var user = await _context.UserMasters.FindAsync(userId);

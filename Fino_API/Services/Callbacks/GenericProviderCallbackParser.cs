@@ -27,7 +27,9 @@ namespace FintechApp.Services.Callbacks
         {
             string requestId = CallbackValues.First(values,
                 "RequestID", "request_id", "requestid", "client_req_id", "clientrequestid",
-                "orderid", "order_id", "apirequestid", "agentrefno", "clientid");
+                "orderid", "order_id", "apirequestid", "agentrefno", "clientid",
+                // Recharge Exchange: ?status=..&opid=..&yourtransid=<our id>&txnid=<theirs>
+                "yourtransid", "your_trans_id");
 
             string status = CallbackValues.First(values,
                 "Status", "status", "txnstatus", "transactionstatus", "txn_status", "trans_status");

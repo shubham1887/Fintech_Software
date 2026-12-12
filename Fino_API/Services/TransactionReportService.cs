@@ -6,6 +6,7 @@ using FintechApp.Requests.TransactionReport;
 using FintechApp.Responses.TransactionMaster;
 using FintechApp.Responses.TransactionReport;
 using FintechApp.StaticModels;
+using Microsoft.EntityFrameworkCore;
 
 namespace FintechApp.Services
 {
@@ -37,6 +38,7 @@ namespace FintechApp.Services
         private readonly ITransactionDetailsRepository _txnDetailRepo;
         private readonly ISenderRepository _senderRepo;
         private readonly IProviderPurchaseRepository _providerPurchaseRepo;
+        private readonly IReportAnalyticsService _analytics;
 
         public TransactionReportService(
             ITransactionMasterRepository txnRepo,
@@ -49,8 +51,10 @@ namespace FintechApp.Services
             IProviderMasterRepository providerRepo,
             ITransactionDetailsRepository txnDetailRepo,
             ISenderRepository senderRepo,
-            IProviderPurchaseRepository providerPurchaseRepo)
+            IProviderPurchaseRepository providerPurchaseRepo,
+            IReportAnalyticsService analytics)
         {
+            _analytics = analytics;
             _txnRepo = txnRepo;
             _manualRepo = manualRepo;
             _serviceRepo = serviceRepo;
@@ -117,6 +121,13 @@ namespace FintechApp.Services
                     .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount));
             }
 
+            // Profit net of GST, the same reading as Profit & Loss / Daybook / Income. Summing
+            // AdminCommission gave the margin BEFORE GST (it just repeated the Admin Comm column) and
+            // made a loss-making recharge provider read as profitable. House figure: accounting only.
+            var netByTxn = networkWide
+                ? await _analytics.NetProfitPerTransaction(txns.Where(x => x.Status == StatusSuccess).ToList(), to ?? DateTime.Today)
+                : new Dictionary<int, decimal>();
+
             int id = 0;
             // A transaction that never reached a provider (ProviderID 0: refused before dispatch,
             // or still pending on a route that has not answered) is not a provider's sale. Grouped
@@ -154,10 +165,7 @@ namespace FintechApp.Services
                     OpeningBalance = opening,
                     ClosingBalance = closing,
                     Difference = difference,
-                    // AdminCommission is the operator's NET on every settled transaction on both
-                    // rails; AdminProfit is only stamped by the recharge pipeline, so summing it
-                    // alone read 0 for every DMT provider.
-                    Profit = success.Sum(x => x.AdminProfit != 0m ? x.AdminProfit : x.AdminCommission),
+                    Profit = Math.Round(success.Sum(x => netByTxn.TryGetValue(x.TransactionMasterID, out var np) ? np : 0m), 2),
                 };
             }).OrderBy(x => x.ProvderName).ToList();
 
@@ -235,19 +243,33 @@ namespace FintechApp.Services
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail != string.Empty) return (fail, new TxnSummaryViewModel());
 
-            var list = await _txnRepo.GetAll(currentUserID, string.Empty, string.Empty, from, to, 1, int.MaxValue);
+            // Counted and summed IN SQL (one row back) - the period is never loaded.
+            var totals = await _txnRepo.Query(currentUserID, string.Empty, from, to)
+                .GroupBy(x => 1)
+                .Select(g => new
+                {
+                    Total = g.Count(),
+                    Success = g.Count(x => x.Status == StatusSuccess),
+                    Failed = g.Count(x => x.Status == StatusFailed),
+                    Pending = g.Count(x => x.Status == StatusPending),
+                    Refund = g.Count(x => x.Status == StatusRefund),
+                    Amount = g.Sum(x => x.Amount),
+                    SuccessAmount = g.Sum(x => x.Status == StatusSuccess ? x.Amount : 0m),
+                    Commission = g.Sum(x => x.Status == StatusSuccess
+                        ? x.RetailerCommission + x.DistributerCommission + x.SuperDistributerCommission + x.AdminCommission : 0m),
+                })
+                .FirstOrDefaultAsync();
 
             var vm = new TxnSummaryViewModel
             {
-                TotalCount = list.Count,
-                SuccessCount = list.Count(x => x.Status == StatusSuccess),
-                FailureCount = list.Count(x => x.Status == StatusFailed),
-                PendingCount = list.Count(x => x.Status == StatusPending),
-                RefundCount = list.Count(x => x.Status == StatusRefund),
-                TotalAmount = list.Sum(x => x.Amount),
-                SuccessAmount = list.Where(x => x.Status == StatusSuccess).Sum(x => x.Amount),
-                TotalCommission = list.Where(x => x.Status == StatusSuccess)
-                    .Sum(x => x.RetailerCommission + x.DistributerCommission + x.SuperDistributerCommission + x.AdminCommission)
+                TotalCount = totals?.Total ?? 0,
+                SuccessCount = totals?.Success ?? 0,
+                FailureCount = totals?.Failed ?? 0,
+                PendingCount = totals?.Pending ?? 0,
+                RefundCount = totals?.Refund ?? 0,
+                TotalAmount = totals?.Amount ?? 0m,
+                SuccessAmount = totals?.SuccessAmount ?? 0m,
+                TotalCommission = totals?.Commission ?? 0m,
             };
             vm.SuccessRate = vm.TotalCount > 0 ? Math.Round((double)vm.SuccessCount / vm.TotalCount * 100, 2) : 0;
             return (string.Empty, vm);
@@ -330,8 +352,13 @@ namespace FintechApp.Services
             bool isAdmin = currentUserTypeID == UserTypeCode.Admin || currentUserTypeID == UserTypeCode.SupportUser;
             int scopeUserId = isAdmin ? ScopeUser(request.UserID, 0, currentUserTypeID) : currentUserID;
 
-            var allTxns = await _txnRepo.GetAll(scopeUserId, request.Status, string.Empty, null, null, 1, int.MaxValue);
-            var filtered = allTxns.Where(x => txnIds.Contains(x.TransactionMasterID))
+            // Only the settled transactions themselves, looked up by id in SQL (this used to load
+            // every transaction the scope ever made, of the requested status, to pick these out).
+            var idList = txnIds.ToList();
+            var filtered = (await _txnRepo.Query(scopeUserId, request.Status, null, null)
+                    .Where(x => idList.Contains(x.TransactionMasterID))
+                    .OrderByDescending(x => x.DateTime)
+                    .ToListAsync())
                 .OrderByDescending(x => x.UpdatedateTime)
                 .ToList();
 
@@ -373,25 +400,37 @@ namespace FintechApp.Services
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail != string.Empty) return (fail, new List<UserWiseSummaryViewModel>());
 
-            var list = await _txnRepo.GetAll(currentUserID, string.Empty, string.Empty, from, to, 1, int.MaxValue);
-
-            var result = list.GroupBy(x => x.UserID)
-                .Select(g =>
+            // Grouped per user IN SQL. Groups are taken most-recent-first before the amount sort, the
+            // order grouping the newest-first rows gave, so equal totals keep their old order.
+            var groups = await _txnRepo.Query(currentUserID, string.Empty, from, to)
+                .GroupBy(x => x.UserID)
+                .Select(g => new
                 {
-                    int total = g.Count();
-                    int success = g.Count(x => x.Status == StatusSuccess);
-                    return new UserWiseSummaryViewModel
-                    {
-                        UserID = g.Key,
-                        TotalCount = total,
-                        SuccessCount = success,
-                        FailureCount = g.Count(x => x.Status == StatusFailed),
-                        PendingCount = g.Count(x => x.Status == StatusPending),
-                        TotalAmount = g.Sum(x => x.Amount),
-                        SuccessAmount = g.Where(x => x.Status == StatusSuccess).Sum(x => x.Amount),
-                        Commission = g.Where(x => x.Status == StatusSuccess).Sum(x => x.RetailerCommission),
-                        SuccessRate = total > 0 ? Math.Round((double)success / total * 100, 2) : 0
-                    };
+                    UserID = g.Key,
+                    Last = g.Max(x => x.DateTime),
+                    Total = g.Count(),
+                    Success = g.Count(x => x.Status == StatusSuccess),
+                    Failed = g.Count(x => x.Status == StatusFailed),
+                    Pending = g.Count(x => x.Status == StatusPending),
+                    Amount = g.Sum(x => x.Amount),
+                    SuccessAmount = g.Sum(x => x.Status == StatusSuccess ? x.Amount : 0m),
+                    Commission = g.Sum(x => x.Status == StatusSuccess ? x.RetailerCommission : 0m),
+                })
+                .ToListAsync();
+
+            var result = groups
+                .OrderByDescending(g => g.Last)
+                .Select(g => new UserWiseSummaryViewModel
+                {
+                    UserID = g.UserID,
+                    TotalCount = g.Total,
+                    SuccessCount = g.Success,
+                    FailureCount = g.Failed,
+                    PendingCount = g.Pending,
+                    TotalAmount = g.Amount,
+                    SuccessAmount = g.SuccessAmount,
+                    Commission = g.Commission,
+                    SuccessRate = g.Total > 0 ? Math.Round((double)g.Success / g.Total * 100, 2) : 0
                 })
                 .OrderByDescending(x => x.TotalAmount)
                 .ToList();
@@ -425,10 +464,11 @@ namespace FintechApp.Services
             if (txn == null)
                 return ("Transaction not found.", new TxnReportWrapper());
 
-            // Return child/related transactions for same user + service
-            var list = await _txnRepo.GetAll(txn.UserID, string.Empty, string.Empty, null, null, 1, int.MaxValue);
+            // Return child/related transactions for same user + service (service narrowed in SQL).
+            var query = _txnRepo.Query(txn.UserID, string.Empty, null, null);
             if (request.ServiceID > 0)
-                list = list.Where(x => x.ServiceID == request.ServiceID).ToList();
+                query = query.Where(x => x.ServiceID == request.ServiceID);
+            var list = await query.OrderByDescending(x => x.DateTime).ToListAsync();
 
             return (string.Empty, BuildWrapper(list));
         }
@@ -452,21 +492,36 @@ namespace FintechApp.Services
         // ── MonthlySummary ────────────────────────────────────────────
         public async Task<(string fail, List<MonthlySummaryViewModel> data)> MonthlySummary(TxnReportRequest request, int currentUserID)
         {
-            var list = await _txnRepo.GetAll(currentUserID, string.Empty, string.Empty, null, null, 1, int.MaxValue);
+            // All time, so summed per month IN SQL: one row per month comes back, not every
+            // transaction the user ever made.
+            var months = await _txnRepo.Query(currentUserID, string.Empty, null, null)
+                .GroupBy(x => new { x.DateTime.Year, x.DateTime.Month })
+                .Select(g => new
+                {
+                    g.Key.Year,
+                    g.Key.Month,
+                    Total = g.Count(),
+                    Success = g.Count(x => x.Status == StatusSuccess),
+                    Failed = g.Count(x => x.Status == StatusFailed),
+                    Amount = g.Sum(x => x.Amount),
+                    SuccessAmount = g.Sum(x => x.Status == StatusSuccess ? x.Amount : 0m),
+                    Commission = g.Sum(x => x.Status == StatusSuccess
+                        ? x.RetailerCommission + x.DistributerCommission + x.SuperDistributerCommission + x.AdminCommission : 0m),
+                })
+                .ToListAsync();
 
-            var result = list.GroupBy(x => new { x.DateTime.Year, x.DateTime.Month })
+            var result = months
                 .Select(g => new MonthlySummaryViewModel
                 {
-                    Year = g.Key.Year,
-                    Month = g.Key.Month,
-                    MonthName = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(g.Key.Month),
-                    TotalCount = g.Count(),
-                    SuccessCount = g.Count(x => x.Status == StatusSuccess),
-                    FailureCount = g.Count(x => x.Status == StatusFailed),
-                    TotalAmount = g.Sum(x => x.Amount),
-                    SuccessAmount = g.Where(x => x.Status == StatusSuccess).Sum(x => x.Amount),
-                    Commission = g.Where(x => x.Status == StatusSuccess)
-                        .Sum(x => x.RetailerCommission + x.DistributerCommission + x.SuperDistributerCommission + x.AdminCommission)
+                    Year = g.Year,
+                    Month = g.Month,
+                    MonthName = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(g.Month),
+                    TotalCount = g.Total,
+                    SuccessCount = g.Success,
+                    FailureCount = g.Failed,
+                    TotalAmount = g.Amount,
+                    SuccessAmount = g.SuccessAmount,
+                    Commission = g.Commission,
                 })
                 .OrderByDescending(x => x.Year).ThenByDescending(x => x.Month)
                 .ToList();
@@ -480,20 +535,36 @@ namespace FintechApp.Services
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail != string.Empty) return (fail, new List<GSTSummaryViewModel>());
 
-            var list = await _txnRepo.GetAll(currentUserID, StatusSuccess, string.Empty, from, to, 1, int.MaxValue);
-
-            var result = list.GroupBy(x => x.OperatorID)
-                .Select(g => new GSTSummaryViewModel
+            // Grouped per operator IN SQL; most-recent-first before the sort keeps the old tie order.
+            var groups = await _txnRepo.Query(currentUserID, StatusSuccess, from, to)
+                .GroupBy(x => x.OperatorID)
+                .Select(g => new
                 {
                     OperatorID = g.Key,
-                    ServiceType = string.Empty, // Needs ServiceMaster join for ServiceCategory
+                    Last = g.Max(x => x.DateTime),
                     Count = g.Count(),
-                    TotalAmount = g.Sum(x => x.Amount),
+                    Amount = g.Sum(x => x.Amount),
                     AdminGST = g.Sum(x => x.AdminGST),
                     RetailerGST = g.Sum(x => x.RetailerGST),
                     DistributerGST = g.Sum(x => x.DistributerGST),
                     SuperDistributerGST = g.Sum(x => x.SuperDistributerGST),
-                    TotalGST = g.Sum(x => x.AdminGST + x.RetailerGST + x.DistributerGST + x.SuperDistributerGST)
+                    TotalGST = g.Sum(x => x.AdminGST + x.RetailerGST + x.DistributerGST + x.SuperDistributerGST),
+                })
+                .ToListAsync();
+
+            var result = groups
+                .OrderByDescending(g => g.Last)
+                .Select(g => new GSTSummaryViewModel
+                {
+                    OperatorID = g.OperatorID,
+                    ServiceType = string.Empty, // Needs ServiceMaster join for ServiceCategory
+                    Count = g.Count,
+                    TotalAmount = g.Amount,
+                    AdminGST = g.AdminGST,
+                    RetailerGST = g.RetailerGST,
+                    DistributerGST = g.DistributerGST,
+                    SuperDistributerGST = g.SuperDistributerGST,
+                    TotalGST = g.TotalGST
                 })
                 .OrderByDescending(x => x.TotalAmount)
                 .ToList();
@@ -588,6 +659,12 @@ namespace FintechApp.Services
             var serviceNames = (await _serviceRepo.GetAllServices())
                 .GroupBy(s => s.ServiceID).ToDictionary(g => g.Key, g => g.First().Name);
 
+            // Net profit the way Profit & Loss and the Daybook compute it - net of GST on both
+            // sides - so the three reports agree. AdminProfit alone is the margin before GST.
+            var netByService = isAdmin
+                ? await _analytics.NetProfitByService(list, to ?? DateTime.Today)
+                : new Dictionary<int, decimal>();
+
             var rows = list.GroupBy(x => x.ServiceID)
                 .Select(g =>
                 {
@@ -623,7 +700,7 @@ namespace FintechApp.Services
                         AdminCommission = isAdmin ? adminComm : 0m,
                         RetailerTDS = CanReadTier(currentUserTypeID, UserTypeCode.Retailer) ? retailerTds : 0m,
                         DistributerTDS = CanReadTier(currentUserTypeID, UserTypeCode.Distributor) ? distributerTds : 0m,
-                        NetProfit = isAdmin ? g.Sum(x => x.AdminProfit) : 0m,
+                        NetProfit = isAdmin && netByService.TryGetValue(g.Key, out var np) ? np : 0m,
                         TotalIncome = ownIncome,
                         Count = g.Count(),
                     };
@@ -674,8 +751,6 @@ namespace FintechApp.Services
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail != string.Empty) return (fail, new List<AmountInsightViewModel>());
 
-            var list = await _txnRepo.GetAll(currentUserID, string.Empty, string.Empty, from, to, 1, int.MaxValue);
-
             var ranges = new[]
             {
                 ("0-100",    0m, 100m),
@@ -685,12 +760,41 @@ namespace FintechApp.Services
                 ("5001+",    5001m, decimal.MaxValue)
             };
 
-            var result = ranges.Select(r => new AmountInsightViewModel
+            // Bucketed IN SQL. Bucket i is ranges[i] (both ends inclusive); -1 is an amount that
+            // falls in no range (negative, or in a gap such as 100.50) and, as before, is counted
+            // nowhere. decimal.MaxValue never reaches SQL: the last range has no upper bound.
+            var buckets = await _txnRepo.Query(currentUserID, string.Empty, from, to)
+                .Select(x => new
+                {
+                    Bucket = x.Amount < 0m ? -1
+                        : x.Amount <= 100m ? 0
+                        : x.Amount < 101m ? -1
+                        : x.Amount <= 500m ? 1
+                        : x.Amount < 501m ? -1
+                        : x.Amount <= 1000m ? 2
+                        : x.Amount < 1001m ? -1
+                        : x.Amount <= 5000m ? 3
+                        : x.Amount < 5001m ? -1
+                        : 4,
+                    x.Amount,
+                    x.Status,
+                })
+                .GroupBy(x => x.Bucket)
+                .Select(g => new
+                {
+                    Bucket = g.Key,
+                    Count = g.Count(),
+                    Amount = g.Sum(x => x.Amount),
+                    Success = g.Count(x => x.Status == StatusSuccess),
+                })
+                .ToDictionaryAsync(b => b.Bucket);
+
+            var result = ranges.Select((r, i) => new AmountInsightViewModel
             {
                 Range = r.Item1,
-                Count = list.Count(x => x.Amount >= r.Item2 && x.Amount <= r.Item3),
-                TotalAmount = list.Where(x => x.Amount >= r.Item2 && x.Amount <= r.Item3).Sum(x => x.Amount),
-                SuccessCount = list.Count(x => x.Amount >= r.Item2 && x.Amount <= r.Item3 && x.Status == StatusSuccess)
+                Count = buckets.TryGetValue(i, out var b) ? b.Count : 0,
+                TotalAmount = b?.Amount ?? 0m,
+                SuccessCount = b?.Success ?? 0
             }).ToList();
 
             return (string.Empty, result);
@@ -702,22 +806,30 @@ namespace FintechApp.Services
             var (fail, from, to) = ParseDates(request.FromDate, request.ToDate);
             if (fail != string.Empty) return (fail, new List<StateWiseSummaryViewModel>());
 
-            var list = await _txnRepo.GetAll(currentUserID, string.Empty, string.Empty, from, to, 1, int.MaxValue);
-
-            var result = list.GroupBy(x => x.StateID)
-                .Select(g =>
+            // Grouped per state IN SQL; most-recent-first before the sort keeps the old tie order.
+            var groups = await _txnRepo.Query(currentUserID, string.Empty, from, to)
+                .GroupBy(x => x.StateID)
+                .Select(g => new
                 {
-                    int total = g.Count();
-                    int success = g.Count(x => x.Status == StatusSuccess);
-                    return new StateWiseSummaryViewModel
-                    {
-                        StateID = g.Key,
-                        TotalCount = total,
-                        SuccessCount = success,
-                        TotalAmount = g.Sum(x => x.Amount),
-                        SuccessAmount = g.Where(x => x.Status == StatusSuccess).Sum(x => x.Amount),
-                        SuccessRate = total > 0 ? Math.Round((double)success / total * 100, 2) : 0
-                    };
+                    StateID = g.Key,
+                    Last = g.Max(x => x.DateTime),
+                    Total = g.Count(),
+                    Success = g.Count(x => x.Status == StatusSuccess),
+                    Amount = g.Sum(x => x.Amount),
+                    SuccessAmount = g.Sum(x => x.Status == StatusSuccess ? x.Amount : 0m),
+                })
+                .ToListAsync();
+
+            var result = groups
+                .OrderByDescending(g => g.Last)
+                .Select(g => new StateWiseSummaryViewModel
+                {
+                    StateID = g.StateID,
+                    TotalCount = g.Total,
+                    SuccessCount = g.Success,
+                    TotalAmount = g.Amount,
+                    SuccessAmount = g.SuccessAmount,
+                    SuccessRate = g.Total > 0 ? Math.Round((double)g.Success / g.Total * 100, 2) : 0
                 })
                 .OrderByDescending(x => x.TotalAmount)
                 .ToList();
@@ -792,9 +904,11 @@ namespace FintechApp.Services
 
             // One scan of the window for every queue, rather than a query per kind. The status
             // filter is pushed into the repository so a quiet day costs almost nothing.
-            var pending = await _txnRepo.GetAll(userId, StatusPending, string.Empty, from, to, 1, int.MaxValue);
-            var byService = pending.GroupBy(t => t.ServiceID)
-                .ToDictionary(g => g.Key, g => g.ToList());
+            // Count, amount and oldest per service, IN SQL: a queue's size is all this screen shows.
+            var byService = await _txnRepo.Query(userId, StatusPending, from, to)
+                .GroupBy(t => t.ServiceID)
+                .Select(g => new { ServiceID = g.Key, Count = g.Count(), Amount = g.Sum(t => t.Amount), Oldest = g.Min(t => t.DateTime) })
+                .ToDictionaryAsync(g => g.ServiceID);
 
             DateTime now = DateTime.Now;
 
@@ -807,17 +921,19 @@ namespace FintechApp.Services
                 if (!kindServices.Any(s => s.IsActive)) continue; // sold once, switched off since
 
                 var rows = kindServices
-                    .SelectMany(s => byService.TryGetValue(s.ServiceID, out var list) ? list : new List<TransactionMaster>())
+                    .Where(s => byService.ContainsKey(s.ServiceID))
+                    .Select(s => byService[s.ServiceID])
                     .ToList();
 
-                DateTime? oldest = rows.Count == 0 ? null : rows.Min(t => t.DateTime);
+                int count = rows.Sum(r => r.Count);
+                DateTime? oldest = count == 0 ? null : rows.Min(r => r.Oldest);
 
                 summary.Queues.Add(new PendingQueueItem
                 {
                     Kind = kind,
                     Label = QueueLabel(kind, kindServices),
-                    PendingCount = rows.Count,
-                    PendingAmount = rows.Sum(t => t.Amount),
+                    PendingCount = count,
+                    PendingAmount = rows.Sum(r => r.Amount),
                     OldestPendingOn = oldest,
                     OldestPendingHours = oldest == null ? 0 : Math.Round((now - oldest.Value).TotalHours, 1),
                     ServiceIDs = kindServices.Select(s => s.ServiceID).ToList(),
@@ -879,15 +995,14 @@ namespace FintechApp.Services
             bool isAdmin = currentUserTypeID == UserTypeCode.Admin || currentUserTypeID == UserTypeCode.SupportUser;
             int userId = isAdmin ? request.UserID : currentUserID;
 
-            var list = await _txnRepo.GetAll(userId, string.Empty, string.Empty, from, to, 1, int.MaxValue);
-            var matched = list.Where(t =>
-                    (t.ConsumerNumber ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                    (t.ProviderRefNo ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                    (t.ReferenceNo ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                    (t.ProviderRequestID ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                    t.TransactionMasterID.ToString() == term)
-                .OrderByDescending(t => t.DateTime)
-                .ToList();
+            // Matched, counted and paged IN SQL. The text columns are case-insensitive, so LIKE
+            // matches what OrdinalIgnoreCase matched in memory.
+            var matched = _txnRepo.Query(userId, string.Empty, from, to).Where(t =>
+                    (t.ConsumerNumber ?? string.Empty).Contains(term) ||
+                    (t.ProviderRefNo ?? string.Empty).Contains(term) ||
+                    (t.ReferenceNo ?? string.Empty).Contains(term) ||
+                    (t.ProviderRequestID ?? string.Empty).Contains(term) ||
+                    t.TransactionMasterID.ToString() == term);
 
             // Count BEFORE paging, then cut the page the caller asked for.
             //
@@ -895,9 +1010,11 @@ namespace FintechApp.Services
             // as the total, which broke paging twice over: every page returned the same first rows,
             // and the total said "20 of 20" so Next was disabled and nobody could see it happen.
             int take = request.EffectiveTake > 0 ? request.EffectiveTake : 200;
-            var page = matched.Skip(request.EffectiveSkip).Take(take).ToList();
+            int total = await matched.CountAsync();
+            var page = await matched.OrderByDescending(t => t.DateTime)
+                .Skip(request.EffectiveSkip).Take(take).ToListAsync();
 
-            var wrapper = new TxnReportWrapper { Count = matched.Count, list = page.Select(MapToResponse).ToList() };
+            var wrapper = new TxnReportWrapper { Count = total, list = page.Select(MapToResponse).ToList() };
             await Enrich(wrapper.list);
             return (string.Empty, wrapper);
         }

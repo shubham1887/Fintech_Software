@@ -62,12 +62,30 @@ namespace FintechApp.Controllers
             // Get IP Address
             loginRequest.IPAddress = IPAddressHelper.GetClientIPAddress(HttpContext);
 
+            // The sign-in guard, before the password is looked at: admin block list, failed-attempt
+            // lockout, the location requirement and the VPN / proxy / Tor check. Each is a switch
+            // under Security:Login, and each refusal is written to the security audit log.
+            var loginSecurity = HttpContext.RequestServices.GetRequiredService<FintechApp.Security.ILoginSecurityService>();
+            var attempt = loginSecurity.Describe(HttpContext, loginRequest.MobileNumber, loginRequest.DeviceType,
+                loginRequest.Latitude, loginRequest.Longitude, loginRequest.DeviceID);
+            var guard = await loginSecurity.Check(attempt);
+            if (!guard.Allowed)
+                return ResponseProcess.GetFailResponse(guard.Message);
+
             try
             {
                 var (loginResponse, tokenResponse) = await _authService.Login(loginRequest);
 
                 if (loginResponse == null)
+                {
+                    await loginSecurity.RecordFailure(attempt, "Wrong number or password, or the account is not active");
                     return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidCredentials);
+                }
+
+                if (tokenResponse != null)
+                    await loginSecurity.RecordSuccess(attempt, loginResponse.UserID);
+                if (tokenResponse != null)
+                    await UserLocationController.RecordLogin(HttpContext, loginResponse.UserID, loginRequest.Latitude, loginRequest.Longitude, loginRequest.DeviceType, loginRequest.DeviceID);
 
                 // Password accepted, second step outstanding. This is a SUCCESS response carrying
                 // no tokens — reporting it as invalid credentials (which is what a null token used
@@ -132,6 +150,15 @@ namespace FintechApp.Controllers
 
             request.IPAddress = IPAddressHelper.GetClientIPAddress(HttpContext);
 
+            // Same guard as the first step - this endpoint takes the password too, so skipping it
+            // here would leave a way round the lockout and the location / VPN rules.
+            var loginSecurity = HttpContext.RequestServices.GetRequiredService<FintechApp.Security.ILoginSecurityService>();
+            var attempt = loginSecurity.Describe(HttpContext, request.MobileNumber, request.DeviceType,
+                request.Latitude, request.Longitude, module: "Auth/login-2fa");
+            var guard = await loginSecurity.Check(attempt);
+            if (!guard.Allowed)
+                return ResponseProcess.GetFailResponse(guard.Message);
+
             try
             {
                 var (loginResponse, tokenResponse) = await _authService.LoginWithTwoFactor(request);
@@ -139,7 +166,13 @@ namespace FintechApp.Controllers
                 // One message for a wrong password and a wrong code alike. Telling them apart
                 // would turn this endpoint into a way to confirm a password without the phone.
                 if (loginResponse == null || tokenResponse == null)
+                {
+                    await loginSecurity.RecordFailure(attempt, "Wrong password or verification code");
                     return ResponseProcess.GetFailResponse(Messages.TwoFactorMessages.InvalidCode);
+                }
+
+                await loginSecurity.RecordSuccess(attempt, loginResponse.UserID);
+                await UserLocationController.RecordLogin(HttpContext, loginResponse.UserID, request.Latitude, request.Longitude, request.DeviceType, null);
 
                 var combinedResponse = new
                 {
@@ -239,10 +272,21 @@ namespace FintechApp.Controllers
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetFailResponse(Messages.Common.Message.ExceptionOccured); }
             if (request == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
 
+            // A reset OTP is six digits: without a cap on wrong guesses it is a way into any account.
+            // Wrong codes count toward the same lockout as wrong passwords.
+            var loginSecurity = HttpContext.RequestServices.GetRequiredService<FintechApp.Security.ILoginSecurityService>();
+            var attempt = loginSecurity.Describe(HttpContext, request.MobileNumber, "Web", "", "", module: "Auth/ForgotPasswordVerifyOTP");
+            var guard = await loginSecurity.CheckLockout(attempt);
+            if (!guard.Allowed) return ResponseProcess.GetFailResponse(guard.Message);
+
             try
             {
                 string result = await _authService.ForgotPasswordVerifyOtp(request.MobileNumber, request.OTP);
-                if (!result.Equals("OK", StringComparison.OrdinalIgnoreCase)) return ResponseProcess.GetFailResponse(result);
+                if (!result.Equals("OK", StringComparison.OrdinalIgnoreCase))
+                {
+                    await loginSecurity.RecordFailure(attempt, "Password-reset OTP not accepted");
+                    return ResponseProcess.GetFailResponse(result);
+                }
                 return ResponseProcess.GetSuccessResponse(true.ToString(), "A new temporary password has been sent to your mobile number.");
             }
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }

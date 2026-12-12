@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeft,
   Banknote,
   CheckCircle2,
   Clock3,
@@ -9,9 +10,11 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -30,6 +33,7 @@ import {
   verifyBeneficiaryOtp,
   verifySenderOtp,
   type BeneficiaryDetail,
+  beneficiaryState,
   type DmtBankOption,
   type PaymentType,
   type SenderDetails,
@@ -41,13 +45,23 @@ import { inr } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useIsMobileApp } from '@/lib/native';
 import { txnWhen } from '@/lib/txn';
+import { useDmtEnabled } from '@/lib/dmt';
+import { getPosition } from '@/lib/location';
+import {
+  EKO_MAX_PER_TRANSFER,
+  ekoEnsureRecipient,
+  ekoSendTransferOtp,
+  fetchEkoMode,
+  type EkoMode,
+} from '@/api/eko.api';
+import { EkoSenderCard } from './dmt/EkoSender';
+import { Navigate } from 'react-router-dom';
 import { useToast } from '@/components/ui/Toast';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { Autocomplete, type AutocompleteOption } from '@/components/ui/Autocomplete';
 import { Button } from '@/components/ui/Button';
-import { Modal } from '@/components/ui/Modal';
 import { StatusBadge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 
@@ -58,14 +72,24 @@ type Stage =
   | { kind: 'verify-sender'; mobile: string } // registered, OTP pending → verify to continue
   | { kind: 'ready'; sender: SenderDetails }; // verified → beneficiaries + transfer
 
+/** DMT wallet switched off → the page is closed even by direct URL (the menu entry is gone too). */
 export default function DmtPage() {
+  const dmtOn = useDmtEnabled();
+  if (!dmtOn) return <Navigate to="/dashboard" replace />;
+  return <DmtPageContent />;
+}
+
+function DmtPageContent() {
   const toast = useToast();
   const qc = useQueryClient();
+  const isMobile = useIsMobileApp();
 
   const [mobile, setMobile] = useState('');
   const [stage, setStage] = useState<Stage>({ kind: 'idle' });
 
   const recentQ = useQuery({ queryKey: ['dmt', 'recent'], queryFn: () => fetchRecentTransactions(15) });
+  // Which rail a transfer goes to. Eko (pure DMT) adds its own sender eKYC + per-transfer OTP.
+  const ekoQ = useQuery({ queryKey: ['eko', 'mode'], queryFn: fetchEkoMode, staleTime: 5 * 60_000 });
 
   // --- Sender lookup ---------------------------------------------------------
   const lookupMut = useMutation({
@@ -102,12 +126,15 @@ export default function DmtPage() {
 
   return (
     <>
-      <PageHeader title="Money Transfer" subtitle="Domestic Money Transfer — send to any bank account" />
+      {/* In the app the shell header already says where you are (as on Recharge). */}
+      {!isMobile && <PageHeader title="Money Transfer" subtitle="Domestic Money Transfer — send to any bank account" />}
 
-      {/* Sender search — the entry point for the whole flow. Once a sender is loaded, the
-          sender-details strip below replaces this card entirely; "Change sender" there is
-          what comes back to it. */}
-      {stage.kind !== 'ready' && (
+      {/* Sender search — the entry point for the whole flow. Shown only while no number has been
+          looked up: once it has, the panel for that number (register / verify OTP / workspace)
+          replaces it, and its "Change number" / "Change sender" button is the way back. Leaving
+          the box editable beside an OTP panel let the number be cleared or changed while the OTP
+          for the OLD number stayed on screen. */}
+      {stage.kind === 'idle' && (
       <Card className="mb-4">
         <CardBody>
           <form
@@ -133,12 +160,6 @@ export default function DmtPage() {
                 <Search className="size-4" />
                 Search
               </Button>
-              {stage.kind !== 'idle' && (
-                <Button type="button" variant="outline" onClick={reset}>
-                  <RotateCcw className="size-4" />
-                  Reset
-                </Button>
-              )}
             </div>
           </form>
           <p className="mt-2 text-xs text-slate-400">
@@ -152,6 +173,7 @@ export default function DmtPage() {
       {stage.kind === 'register' && (
         <RegisterSender
           mobile={stage.mobile}
+          onChangeNumber={reset}
           onRegistered={(needsOtp) =>
             setStage(needsOtp ? { kind: 'verify-sender', mobile: stage.mobile } : { kind: 'idle' })
           }
@@ -160,12 +182,13 @@ export default function DmtPage() {
       )}
 
       {stage.kind === 'verify-sender' && (
-        <VerifySender mobile={stage.mobile} onVerified={() => lookupMut.mutate(stage.mobile)} />
+        <VerifySender mobile={stage.mobile} onChangeNumber={reset} onVerified={() => lookupMut.mutate(stage.mobile)} />
       )}
 
       {stage.kind === 'ready' && (
         <SenderWorkspace
           sender={stage.sender}
+          eko={ekoQ.data?.active ? ekoQ.data : null}
           onChangeSender={reset}
           onTransferDone={() => qc.invalidateQueries({ queryKey: ['dmt', 'recent'] })}
         />
@@ -188,12 +211,24 @@ export default function DmtPage() {
 /* Sender registration                                                         */
 /* -------------------------------------------------------------------------- */
 
+/** Header button that drops the looked-up number and brings the search box back. */
+function ChangeNumberButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button size="sm" variant="outline" onClick={onClick}>
+      <RotateCcw className="size-4" />
+      Change number
+    </Button>
+  );
+}
+
 function RegisterSender({
   mobile,
+  onChangeNumber,
   onRegistered,
   onVerified,
 }: {
   mobile: string;
+  onChangeNumber: () => void;
   onRegistered: (needsOtp: boolean) => void;
   onVerified: () => void;
 }) {
@@ -201,7 +236,6 @@ function RegisterSender({
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [pinCode, setPinCode] = useState('');
-  const [otpFor, setOtpFor] = useState<string | null>(null);
 
   const addMut = useMutation({
     mutationFn: async () => {
@@ -213,7 +247,7 @@ function RegisterSender({
       if (!res.ok) return toast.error(res.message || 'Registration failed.');
       const marker = String(res.data ?? '');
       if (marker.toUpperCase().includes('VERIFY_OTP')) {
-        setOtpFor(mobile);
+        // The page moves on to the inline "Verify sender" step for this number.
         onRegistered(true);
         toast.info('OTP sent to the sender. Enter it to complete registration.');
       } else {
@@ -226,10 +260,10 @@ function RegisterSender({
   });
 
   return (
-    <>
       <Card>
         <CardHeader>
           <CardTitle>Register new sender</CardTitle>
+          <ChangeNumberButton onClick={onChangeNumber} />
         </CardHeader>
         <CardBody>
           <p className="mb-4 text-sm text-slate-500">
@@ -268,32 +302,24 @@ function RegisterSender({
           </form>
         </CardBody>
       </Card>
-
-      {otpFor && (
-        <OtpModal
-          title="Verify sender"
-          subtitle={`Enter the OTP sent to ${otpFor}`}
-          onResend={() => resendSenderOtp(otpFor)}
-          onSubmit={(otp) => verifySenderOtp(otpFor, otp)}
-          onClose={() => setOtpFor(null)}
-          onVerified={() => {
-            setOtpFor(null);
-            toast.success('Sender verified.');
-            onVerified();
-          }}
-        />
-      )}
-    </>
   );
 }
 
 /** Sender exists but was never OTP-verified — verify it straight away. */
-function VerifySender({ mobile, onVerified }: { mobile: string; onVerified: () => void }) {
+function VerifySender({
+  mobile, onChangeNumber, onVerified,
+}: { mobile: string; onChangeNumber: () => void; onVerified: () => void }) {
   const toast = useToast();
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Verify sender</CardTitle>
+        <div>
+          <CardTitle>Verify sender</CardTitle>
+          <p className="mt-0.5 text-sm text-slate-500">
+            Sender <span className="font-semibold tabular-nums text-slate-700">{mobile}</span> is registered but not verified yet.
+          </p>
+        </div>
+        <ChangeNumberButton onClick={onChangeNumber} />
       </CardHeader>
       <CardBody>
         <OtpInline
@@ -314,23 +340,41 @@ function VerifySender({ mobile, onVerified }: { mobile: string; onVerified: () =
 /* Verified-sender workspace: info strip + beneficiaries + add + transfer       */
 /* -------------------------------------------------------------------------- */
 
+/** What the side panel beside the beneficiary list is showing. Everything happens on the page — no popups. */
+type Panel =
+  | { kind: 'none' }
+  | { kind: 'add' }
+  | { kind: 'send'; b: BeneficiaryDetail }
+  | { kind: 'verify'; b: BeneficiaryDetail }
+  | { kind: 'result'; result: TransferResult };
+
 function SenderWorkspace({
   sender,
+  eko,
   onChangeSender,
   onTransferDone,
 }: {
   sender: SenderDetails;
+  eko: EkoMode | null;
   onChangeSender: () => void;
   onTransferDone: () => void;
 }) {
+  // With Eko in force nothing can be sent until Eko has the sender KYC-verified too.
+  const [ekoReady, setEkoReady] = useState(false);
+  const canSend = !eko || ekoReady;
   const isMobile = useIsMobileApp();
   const toast = useToast();
   const qc = useQueryClient();
-  const [showAdd, setShowAdd] = useState(false);
-  const [transferFor, setTransferFor] = useState<BeneficiaryDetail | null>(null);
-  const [deleteFor, setDeleteFor] = useState<BeneficiaryDetail | null>(null);
-  const [verifyFor, setVerifyFor] = useState<BeneficiaryDetail | null>(null);
-  const [result, setResult] = useState<TransferResult | null>(null);
+  const [panel, setPanel] = useState<Panel>({ kind: 'none' });
+  const [confirmDelete, setConfirmDelete] = useState('');
+  const [filter, setFilter] = useState('');
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // On a narrow screen the panel sits above the list — bring it into view when it opens.
+  useEffect(() => {
+    if (panel.kind !== 'none' && window.innerWidth < 1024)
+      panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [panel]);
 
   const beneQ = useQuery({
     queryKey: ['dmt', 'bene', sender.SenderGUID],
@@ -340,6 +384,13 @@ function SenderWorkspace({
     },
   });
   const beneficiaries = beneQ.data ?? [];
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return q
+      ? beneficiaries.filter((b) => `${b.Name} ${b.BankName} ${b.AccountNo} ${b.IFSC}`.toLowerCase().includes(q))
+      : beneficiaries;
+  }, [beneficiaries, filter]);
+  const refreshBene = () => qc.invalidateQueries({ queryKey: ['dmt', 'bene', sender.SenderGUID] });
 
   const delMut = useMutation({
     mutationFn: async (b: BeneficiaryDetail) => {
@@ -347,18 +398,20 @@ function SenderWorkspace({
       if (!res.ok) throw new Error(res.message || 'Delete failed.');
       return res;
     },
-    onSuccess: () => {
+    onSuccess: (_r, b) => {
       toast.success('Beneficiary removed.');
-      setDeleteFor(null);
-      qc.invalidateQueries({ queryKey: ['dmt', 'bene', sender.SenderGUID] });
+      setConfirmDelete('');
+      if ((panel.kind === 'send' || panel.kind === 'verify') && panel.b.BeneficiaryGUID === b.BeneficiaryGUID)
+        setPanel({ kind: 'none' });
+      refreshBene();
     },
     onError: (e: Error) => {
       toast.error(e.message);
-      setDeleteFor(null);
+      setConfirmDelete('');
     },
   });
 
-  // Kick off verification: dispatch a fresh OTP to the sender, then open the OTP modal.
+  // Kick off verification: dispatch a fresh OTP to the sender, then show the OTP step in the panel.
   const startVerifyMut = useMutation({
     mutationFn: async (b: BeneficiaryDetail) => {
       const res = await resendBeneficiaryOtp(b.BeneficiaryGUID);
@@ -366,15 +419,165 @@ function SenderWorkspace({
       return b;
     },
     onSuccess: (b) => {
-      setVerifyFor(b);
+      setPanel({ kind: 'verify', b });
       toast.info(`OTP sent to ${sender.Mobile}. Enter it to verify the beneficiary.`);
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const selectedGuid = panel.kind === 'send' || panel.kind === 'verify' ? panel.b.BeneficiaryGUID : '';
+
+  /** Row / card actions, shared by the table and the phone list. */
+  const actions = (b: BeneficiaryDetail, wide: boolean) =>
+    confirmDelete === b.BeneficiaryGUID ? (
+      <div className={cn('flex items-center gap-1.5', wide ? 'justify-end' : 'w-full')}>
+        <span className="whitespace-nowrap text-xs text-slate-600">Remove?</span>
+        <Button size="sm" variant="danger" loading={delMut.isPending} onClick={() => delMut.mutate(b)}>Yes</Button>
+        <Button size="sm" variant="outline" onClick={() => setConfirmDelete('')}>No</Button>
+      </div>
+    ) : (
+      <div className={cn('flex items-center gap-2', wide ? 'justify-end' : 'w-full')}>
+        {b.IsVerified ? (
+          <Button
+            size="sm"
+            className={wide ? undefined : 'flex-1'}
+            variant={selectedGuid === b.BeneficiaryGUID ? 'secondary' : 'primary'}
+            disabled={!canSend}
+            onClick={() => setPanel({ kind: 'send', b })}
+          >
+            <Send className="size-4" />
+            Send
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            className={wide ? undefined : 'flex-1'}
+            loading={startVerifyMut.isPending && startVerifyMut.variables?.BeneficiaryGUID === b.BeneficiaryGUID}
+            onClick={() => startVerifyMut.mutate(b)}
+          >
+            <ShieldCheck className="size-4" />
+            Verify
+          </Button>
+        )}
+        <button
+          type="button"
+          title="Remove beneficiary"
+          aria-label="Remove beneficiary"
+          onClick={() => setConfirmDelete(b.BeneficiaryGUID)}
+          className="grid size-9 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-400 hover:border-danger-300 hover:text-danger-600 md:size-8"
+        >
+          <Trash2 className="size-4" />
+        </button>
+      </div>
+    );
+
+  const closePanel = () => setPanel({ kind: 'none' });
+
+  /** Whatever the panel is showing — beside the list on a desktop, as its own step in the app. */
+  const panelNode = (
+    <>
+      {panel.kind === 'add' && (
+        <AddBeneficiaryPanel
+          sender={sender}
+          onClose={() => setPanel({ kind: 'none' })}
+          onAdded={() => {
+            setPanel({ kind: 'none' });
+            refreshBene();
+          }}
+        />
+      )}
+
+      {panel.kind === 'send' && (
+        <TransferPanel
+          key={panel.b.BeneficiaryGUID}
+          sender={sender}
+          beneficiary={panel.b}
+          eko={eko}
+          onClose={() => setPanel({ kind: 'none' })}
+          onDone={(res) => {
+            setPanel({ kind: 'result', result: res });
+            onTransferDone();
+            qc.invalidateQueries({ queryKey: ['my-wallets'] });
+          }}
+        />
+      )}
+
+      {panel.kind === 'verify' && (
+        <PanelCard
+          title="Verify beneficiary"
+          subtitle={`${panel.b.Name} · ${panel.b.AccountNo}`}
+          onClose={() => setPanel({ kind: 'none' })}
+        >
+          <OtpInline
+            key={panel.b.BeneficiaryGUID}
+            subtitle={`Enter the OTP sent to ${sender.Mobile}`}
+            onResend={() => resendBeneficiaryOtp(panel.b.BeneficiaryGUID)}
+            onSubmit={(otp) => verifyBeneficiaryOtp(panel.b.BeneficiaryGUID, otp)}
+            onVerified={() => {
+              toast.success('Beneficiary verified.');
+              setPanel({ kind: 'send', b: { ...panel.b, IsVerified: true } });
+              refreshBene();
+            }}
+          />
+        </PanelCard>
+      )}
+
+      {panel.kind === 'result' && (
+        <TransferResultPanel result={panel.result} onClose={() => setPanel({ kind: 'none' })} />
+      )}
+    </>
+  );
+
+  // In the app each action is its own step, like a phone app: the list is replaced by the
+  // panel and a Back bar, instead of a form appearing somewhere above a long list.
+  if (isMobile && panel.kind !== 'none') {
+    return (
+      <div ref={panelRef} className="scroll-mt-4">
+        <button
+          type="button"
+          onClick={closePanel}
+          className="mb-3 inline-flex items-center gap-1.5 rounded-lg py-1 text-sm font-semibold text-slate-600 hover:text-brand-700"
+        >
+          <ArrowLeft className="size-4" />
+          {panel.kind === 'result' ? 'Done' : 'Beneficiaries'}
+        </button>
+        {panelNode}
+      </div>
+    );
+  }
+
   return (
     <>
-      {/* Sender info strip — flat, plain, no colourful tiles */}
+      {isMobile ? (
+        /* App: who is sending and how much they can still send, in one compact card. */
+        <Card className="mb-4">
+          <CardBody className="space-y-3 p-4">
+            <div className="flex items-center gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
+                {initialOf(sender.Name)}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1 text-sm font-semibold text-slate-800">
+                  <span className="truncate">{sender.Name}</span>
+                  <ShieldCheck className="size-4 shrink-0 text-success-600" aria-label="Verified sender" />
+                </span>
+                <span className="block text-xs tabular-nums text-slate-500">{sender.Mobile}</span>
+              </span>
+              <Button size="sm" variant="outline" onClick={onChangeSender}>
+                <RotateCcw className="size-4" />
+                Change
+              </Button>
+            </div>
+            <div className="grid grid-cols-3 divide-x divide-slate-100 rounded-lg border border-slate-200 text-center">
+              <MiniStat label="Remaining" value={inr(sender.RemainingLimit)} />
+              <MiniStat label="Per transfer" value={sender.DisplayLimit > 0 ? inr(sender.DisplayLimit) : '—'} />
+              <MiniStat label="Used" value={inr(sender.Consumed)} />
+            </div>
+          </CardBody>
+        </Card>
+      ) : (
+      /* Sender info strip — flat, plain, no colourful tiles */
       <Card className="mb-4">
         <CardBody className="flex flex-wrap items-center gap-x-8 gap-y-3">
           <InfoField label="Sender" value={sender.Name} />
@@ -397,219 +600,238 @@ function SenderWorkspace({
           </div>
         </CardBody>
       </Card>
+      )}
 
-      {/* Beneficiaries */}
-      <Card>
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle>Beneficiaries</CardTitle>
-          <Button size="sm" onClick={() => setShowAdd(true)}>
-            <Plus className="size-4" />
-            Add beneficiary
-          </Button>
-        </CardHeader>
-        <CardBody className="p-0">
-          {/* Beneficiaries carry the page's main action (Send), so on a phone they become
-              cards with the action attached rather than a seven-column scroll. */}
-          {isMobile ? (
-            beneQ.isFetching && beneficiaries.length === 0 ? (
-              <p className="px-4 py-8 text-center text-sm text-slate-400">Loading…</p>
-            ) : beneficiaries.length === 0 ? (
-              <EmptyState title="No beneficiaries yet" description="Add a beneficiary to start sending money." />
-            ) : (
-              beneficiaries.map((b, i) => (
-                <div
-                  key={b.BeneficiaryGUID}
-                  className={cn('px-4 py-3', i > 0 && 'border-t border-slate-100')}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-semibold text-slate-800">{b.Name}</span>
-                      <span className="block truncate text-xs text-slate-400">{b.BankName || '—'}</span>
-                      <span className="block truncate text-xs tabular-nums text-slate-500">
-                        {[b.AccountNo, b.IFSC].filter(Boolean).join(' · ')}
-                      </span>
-                    </span>
-                    {b.IsVerified && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success-50 px-2.5 py-0.5 text-[11px] font-semibold text-success-700">
-                        <ShieldCheck className="size-3.5" />
-                        Verified
-                      </span>
-                    )}
-                  </div>
+      {eko && <EkoSenderCard sender={sender} eko={eko} onReadyChange={setEkoReady} />}
 
-                  <div className="mt-3 flex items-center gap-2">
-                    {b.IsVerified ? (
-                      <Button size="sm" className="flex-1" onClick={() => setTransferFor(b)}>
-                        <Send className="size-4" />
-                        Send money
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="flex-1"
-                        loading={startVerifyMut.isPending && startVerifyMut.variables?.BeneficiaryGUID === b.BeneficiaryGUID}
-                        onClick={() => startVerifyMut.mutate(b)}
-                      >
-                        <ShieldCheck className="size-4" />
-                        Verify
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label="Remove beneficiary"
-                      className="shrink-0 text-danger-600 hover:bg-danger-50"
-                      onClick={() => setDeleteFor(b)}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px] lg:items-start">
+        {/* Beneficiaries */}
+        <Card className="min-w-0">
+          <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle>
+              Beneficiaries
+              {beneficiaries.length > 0 && <span className="ml-1.5 text-sm font-normal text-slate-400">({beneficiaries.length})</span>}
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              {beneficiaries.length > 3 && !isMobile && (
+                <div className="w-48">
+                  <Input
+                    placeholder="Search name / account"
+                    leftIcon={<Search className="size-4" />}
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    className="h-9"
+                  />
                 </div>
-              ))
-            )
-          ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  <th className="px-4 py-2.5">#</th>
-                  <th className="px-4 py-2.5">Name</th>
-                  <th className="px-4 py-2.5">Bank</th>
-                  <th className="px-4 py-2.5">Account number</th>
-                  <th className="px-4 py-2.5">IFSC</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {beneQ.isFetching && beneficiaries.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-400">
-                      Loading…
-                    </td>
-                  </tr>
-                ) : beneficiaries.length === 0 ? (
-                  <tr>
-                    <td colSpan={7}>
-                      <EmptyState
-                        title="No beneficiaries yet"
-                        description="Add a beneficiary to start sending money."
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  beneficiaries.map((b, i) => (
-                    <tr key={b.BeneficiaryGUID} className="border-b border-slate-100 last:border-0 even:bg-slate-50/40">
-                      <td className="px-4 py-2.5 text-slate-500">{i + 1}</td>
-                      <td className="px-4 py-2.5 font-medium text-slate-800">{b.Name}</td>
-                      <td className="px-4 py-2.5 text-slate-600">{b.BankName || '—'}</td>
-                      <td className="px-4 py-2.5 text-slate-700 tabular-nums">{b.AccountNo}</td>
-                      <td className="px-4 py-2.5 text-slate-600 tabular-nums">{b.IFSC}</td>
-                      <td className="px-4 py-2.5">
-                        {b.IsVerified ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-success-50 px-2.5 py-0.5 text-xs font-semibold text-success-700">
-                            <ShieldCheck className="size-3.5" />
-                            Verified
-                          </span>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            loading={startVerifyMut.isPending && startVerifyMut.variables?.BeneficiaryGUID === b.BeneficiaryGUID}
-                            onClick={() => startVerifyMut.mutate(b)}
-                          >
-                            <ShieldCheck className="size-4" />
-                            Verify
-                          </Button>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center justify-end gap-2">
-                          <Button size="sm" onClick={() => setTransferFor(b)} disabled={!b.IsVerified}>
-                            <Send className="size-4" />
-                            Send
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-danger-600 hover:bg-danger-50"
-                            onClick={() => setDeleteFor(b)}
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </div>
-                      </td>
+              )}
+              <Button size="sm" variant={panel.kind === 'add' ? 'secondary' : 'primary'} onClick={() => setPanel({ kind: 'add' })}>
+                <Plus className="size-4" />
+                {isMobile ? 'Add' : 'Add beneficiary'}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardBody className="p-0">
+            {/* App: the search gets the full width under the title rather than squeezing it. */}
+            {isMobile && beneficiaries.length > 3 && (
+              <div className="border-b border-slate-100 px-4 py-3">
+                <Input
+                  placeholder="Search name / account"
+                  leftIcon={<Search className="size-4" />}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              </div>
+            )}
+            {/* Beneficiaries carry the page's main action (Send), so on a phone they become
+                cards with the action attached rather than a seven-column scroll. */}
+            {isMobile ? (
+              beneQ.isFetching && beneficiaries.length === 0 ? (
+                <p className="px-4 py-8 text-center text-sm text-slate-400">Loading…</p>
+              ) : shown.length === 0 ? (
+                <EmptyState title={filter ? 'No match' : 'No beneficiaries yet'} description={filter ? 'Try another name or account number.' : 'Add a beneficiary to start sending money.'} />
+              ) : (
+                shown.map((b, i) => (
+                  <div
+                    key={b.BeneficiaryGUID}
+                    className={cn('px-4 py-3', i > 0 && 'border-t border-slate-100', selectedGuid === b.BeneficiaryGUID && 'bg-brand-50/50')}
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-bold text-brand-700">
+                        {initialOf(b.Name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-slate-800">{b.Name}</span>
+                        <span className="block truncate text-xs text-slate-400">{b.BankName || '—'}</span>
+                        <span className="block truncate text-xs tabular-nums text-slate-500">
+                          {[b.AccountNo, b.IFSC].filter(Boolean).join(' · ')}
+                        </span>
+                        {/* Under the name, so a long status never squeezes the name to "Amit …". */}
+                        <span className="mt-1.5 block">
+                          <BeneStatus b={b} />
+                        </span>
+                      </span>
+                    </div>
+                    <div className="mt-3 pl-[52px]">{actions(b, false)}</div>
+                  </div>
+                ))
+              )
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <th className="px-4 py-2.5">#</th>
+                      <th className="px-4 py-2.5">Beneficiary</th>
+                      <th className="px-4 py-2.5">Account / IFSC</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Action</th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {beneQ.isFetching && beneficiaries.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-400">
+                          Loading…
+                        </td>
+                      </tr>
+                    ) : shown.length === 0 ? (
+                      <tr>
+                        <td colSpan={5}>
+                          <EmptyState
+                            title={filter ? 'No match' : 'No beneficiaries yet'}
+                            description={filter ? 'Try another name or account number.' : 'Add a beneficiary to start sending money.'}
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      shown.map((b, i) => (
+                        <tr
+                          key={b.BeneficiaryGUID}
+                          className={cn(
+                            'border-b border-slate-100 transition-colors last:border-0 even:bg-slate-50/40 hover:bg-brand-50/40',
+                            selectedGuid === b.BeneficiaryGUID && 'bg-brand-50/60 even:bg-brand-50/60',
+                          )}
+                        >
+                          <td className="px-4 py-3 text-slate-500">{i + 1}</td>
+                          <td className="px-4 py-3">
+                            <span className="font-medium text-slate-800">{b.Name}</span>
+                            <span className="block text-xs text-slate-400">{b.BankName || '—'}</span>
+                          </td>
+                          <td className="px-4 py-3 tabular-nums">
+                            <span className="text-slate-700">{b.AccountNo}</span>
+                            <span className="block text-xs text-slate-400">{b.IFSC}</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <BeneStatus b={b} />
+                          </td>
+                          <td className="px-4 py-3">{actions(b, true)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        {/* Side panel: send / add / verify / result (the app shows it as its own step, above) */}
+        {!isMobile && (
+        <div ref={panelRef} className={cn('lg:sticky lg:top-4', panel.kind !== 'none' && 'order-first lg:order-none')}>
+          {panel.kind === 'none' ? (
+            <Card>
+              <CardBody>
+                <EmptyState
+                  icon={Send}
+                  title="Select a beneficiary"
+                  description="Click Send on a verified beneficiary to transfer money, or add a new one."
+                />
+              </CardBody>
+            </Card>
+          ) : (
+            panelNode
           )}
-        </CardBody>
-      </Card>
-
-      {showAdd && (
-        <AddBeneficiaryModal
-          sender={sender}
-          onClose={() => setShowAdd(false)}
-          onAdded={() => {
-            setShowAdd(false);
-            qc.invalidateQueries({ queryKey: ['dmt', 'bene', sender.SenderGUID] });
-          }}
-        />
-      )}
-
-      {transferFor && (
-        <TransferModal
-          sender={sender}
-          beneficiary={transferFor}
-          onClose={() => setTransferFor(null)}
-          onDone={(res) => {
-            setTransferFor(null);
-            setResult(res);
-            onTransferDone();
-            qc.invalidateQueries({ queryKey: ['my-wallets'] });
-          }}
-        />
-      )}
-
-      {deleteFor && (
-        <Modal open onClose={() => setDeleteFor(null)} title="Remove beneficiary" size="sm">
-          <p className="text-sm text-slate-600">
-            Remove <span className="font-semibold text-slate-800">{deleteFor.Name}</span> ({deleteFor.AccountNo}) from
-            the beneficiary list?
-          </p>
-          <div className="mt-5 flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setDeleteFor(null)}>
-              Cancel
-            </Button>
-            <Button variant="danger" loading={delMut.isPending} onClick={() => delMut.mutate(deleteFor)}>
-              <Trash2 className="size-4" />
-              Remove
-            </Button>
-          </div>
-        </Modal>
-      )}
-
-      {verifyFor && (
-        <OtpModal
-          title="Verify beneficiary"
-          subtitle={`Enter the OTP sent to ${sender.Mobile}`}
-          onResend={() => resendBeneficiaryOtp(verifyFor.BeneficiaryGUID)}
-          onSubmit={(otp) => verifyBeneficiaryOtp(verifyFor.BeneficiaryGUID, otp)}
-          onClose={() => setVerifyFor(null)}
-          onVerified={() => {
-            setVerifyFor(null);
-            toast.success('Beneficiary verified.');
-            qc.invalidateQueries({ queryKey: ['dmt', 'bene', sender.SenderGUID] });
-          }}
-        />
-      )}
-
-      {result && <TransferResultModal result={result} onClose={() => setResult(null)} />}
+        </div>
+        )}
+      </div>
     </>
+  );
+}
+
+/** First letter of a name for the round avatar in the app ("?" when there is none). */
+function initialOf(name: string | null | undefined) {
+  return (name ?? '').trim().charAt(0).toUpperCase() || '?';
+}
+
+/** One figure in the app's sender card. */
+function MiniStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 px-2 py-2">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</p>
+      <p className="truncate text-sm font-semibold tabular-nums text-slate-800">{value}</p>
+    </div>
+  );
+}
+
+/** The side panel's frame: title, a one-line context, and a close button. */
+function PanelCard({
+  title,
+  subtitle,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  onClose?: () => void;
+  children: ReactNode;
+}) {
+  // In the app the panel is its own step with a Back bar above it, so no second close button.
+  const isMobile = useIsMobileApp();
+  return (
+    <Card>
+      <CardHeader>
+        <div className="min-w-0">
+          <CardTitle>{title}</CardTitle>
+          {subtitle && <p className="mt-0.5 truncate text-xs text-slate-500">{subtitle}</p>}
+        </div>
+        {onClose && !isMobile && (
+          <button
+            type="button"
+            aria-label="Close"
+            title="Close"
+            onClick={onClose}
+            className="grid size-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:border-brand-300 hover:text-brand-600"
+          >
+            <X className="size-4" />
+          </button>
+        )}
+      </CardHeader>
+      <CardBody>{children}</CardBody>
+    </Card>
+  );
+}
+
+/** One status for one beneficiary, the same on the table and the phone card (see beneficiaryState). */
+function BeneStatus({ b }: { b: BeneficiaryDetail }) {
+  const state = beneficiaryState(b);
+  if (state === 'verified') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-success-50 px-2.5 py-0.5 text-xs font-semibold text-success-700">
+        <ShieldCheck className="size-3.5" />
+        Verified
+      </span>
+    );
+  }
+  return (
+    <span
+      title={state === 'otp-pending'
+        ? 'Added, but the OTP was not entered. Verify to send money to this account.'
+        : 'The bank account was not verified when this beneficiary was added.'}
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-warning-50 px-2.5 py-0.5 text-xs font-semibold text-warning-700"
+    >
+      <ShieldAlert className="size-3.5" />
+      {state === 'otp-pending' ? 'Not verified · OTP pending' : 'Not verified'}
+    </span>
   );
 }
 
@@ -626,7 +848,7 @@ function InfoField({ label, value, mono }: { label: string; value: string; mono?
 /* Add beneficiary                                                             */
 /* -------------------------------------------------------------------------- */
 
-function AddBeneficiaryModal({
+function AddBeneficiaryPanel({
   sender,
   onClose,
   onAdded,
@@ -636,6 +858,8 @@ function AddBeneficiaryModal({
   onAdded: () => void;
 }) {
   const toast = useToast();
+  const qc = useQueryClient();
+  const onListChanged = () => qc.invalidateQueries({ queryKey: ['dmt', 'bene', sender.SenderGUID] });
   const [name, setName] = useState('');
   const [bankId, setBankId] = useState('');
   const [ifsc, setIfsc] = useState('');
@@ -734,6 +958,10 @@ function AddBeneficiaryModal({
     },
     onSuccess: (data) => {
       if (data.Message.toLowerCase().includes('verify otp')) {
+        // The beneficiary EXISTS now, OTP or not. Refresh the list straight away so closing the
+        // OTP dialog leaves it there as "Not verified" with a Verify button — it used to vanish
+        // until the sender was searched again.
+        onListChanged();
         setOtpFor(data.BeneficiaryGUID);
         toast.info('OTP sent to the sender. Verify to activate the beneficiary.');
       } else {
@@ -744,10 +972,35 @@ function AddBeneficiaryModal({
     onError: (e: Error) => toast.error(e.message),
   });
 
+  // After the add, the bank may want the sender's OTP: that step replaces the form in this panel.
+  if (otpFor) {
+    return (
+      <PanelCard title="Verify beneficiary" subtitle={`${name} · ${accountNo}`}>
+        <OtpInline
+          subtitle={`Enter the OTP sent to ${sender.Mobile}`}
+          onSubmit={(otp) => verifyBeneficiaryOtp(otpFor, otp)}
+          onVerified={() => {
+            setOtpFor(null);
+            toast.success('Beneficiary verified.');
+            onAdded();
+          }}
+        />
+        {/* Skipping the OTP is "verify later": the beneficiary stays in the list as Not verified. */}
+        <button
+          type="button"
+          className="mt-3 text-xs font-medium text-slate-500 hover:text-brand-600 hover:underline"
+          onClick={() => { setOtpFor(null); onAdded(); }}
+        >
+          Verify later
+        </button>
+      </PanelCard>
+    );
+  }
+
   return (
-    <Modal open onClose={onClose} title="Add beneficiary" size="md">
+    <PanelCard title="Add beneficiary" subtitle={`For ${sender.Name} · ${sender.Mobile}`} onClose={onClose}>
       <form
-        className="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           addMut.mutate();
@@ -860,21 +1113,7 @@ function AddBeneficiaryModal({
           </Button>
         </div>
       </form>
-
-      {otpFor && (
-        <OtpModal
-          title="Verify beneficiary"
-          subtitle={`Enter the OTP sent to ${sender.Mobile}`}
-          onSubmit={(otp) => verifyBeneficiaryOtp(otpFor, otp)}
-          onClose={() => setOtpFor(null)}
-          onVerified={() => {
-            setOtpFor(null);
-            toast.success('Beneficiary verified.');
-            onAdded();
-          }}
-        />
-      )}
-    </Modal>
+    </PanelCard>
   );
 }
 
@@ -882,34 +1121,87 @@ function AddBeneficiaryModal({
 /* Transfer                                                                     */
 /* -------------------------------------------------------------------------- */
 
-function TransferModal({
+function TransferPanel({
   sender,
   beneficiary,
   onClose,
   onDone,
+  eko,
 }: {
   sender: SenderDetails;
   beneficiary: BeneficiaryDetail;
   onClose: () => void;
   onDone: (res: TransferResult) => void;
+  /** Set when Eko is the rail in force: the transfer then needs Eko's recipient id + an OTP. */
+  eko?: EkoMode | null;
 }) {
   const toast = useToast();
+  const isMobile = useIsMobileApp();
   const [amount, setAmount] = useState('');
   const [paymentType, setPaymentType] = useState<PaymentType>('IMPS');
-  const [remark, setRemark] = useState('');
+  const isEko = !!eko?.active;
+  // Eko: the OTP was sent to the sender for this recipient + amount; the amount is locked now.
+  const [ekoOtp, setEkoOtp] = useState<{ recipientID: string; otpRefID: string; amount: number } | null>(null);
+  const [otp, setOtp] = useState('');
 
   const amt = Number(amount) || 0;
-  // Admin per-transfer cap from Key Setting 'ShowLimitInDMT' (0 ⇒ no extra cap).
-  const perTxnCap = sender.DisplayLimit > 0 ? sender.DisplayLimit : Infinity;
+  // Admin per-transfer cap from Key Setting 'ShowLimitInDMT' (0 ⇒ no extra cap); Eko adds its own ₹5,000.
+  const perTxnCap = Math.min(
+    sender.DisplayLimit > 0 ? sender.DisplayLimit : Infinity,
+    isEko ? EKO_MAX_PER_TRANSFER : Infinity,
+  );
   const overCap = amt > perTxnCap;
   const overLimit = amt > sender.RemainingLimit || overCap;
+  const notWhole = isEko && amt > 0 && !Number.isInteger(amt);
+
+  const check = () => {
+    if (amt <= 0) throw new Error('Enter a valid amount.');
+    if (notWhole) throw new Error('Eko sends whole rupees only.');
+    if (overCap) throw new Error(`Amount exceeds the maximum per transfer (${inr(perTxnCap)}).`);
+    if (overLimit) throw new Error('Amount exceeds the sender limit.');
+  };
+
+  // Eko step 1: make sure Eko has this beneficiary, then have Eko send the transfer OTP.
+  const ekoOtpMut = useMutation({
+    mutationFn: async () => {
+      check();
+      const recipientID = await ekoEnsureRecipient({
+        senderMobile: sender.Mobile,
+        name: beneficiary.Name,
+        account: beneficiary.AccountNo,
+        ifsc: beneficiary.IFSC,
+      });
+      const r = await ekoSendTransferOtp({ mobile: sender.Mobile, recipientID, amount: amt });
+      const otpRefID = String(r.Data?.otp_ref_id ?? '');
+      if (r.Status !== 0 || !otpRefID) throw new Error(r.Message || 'Eko did not send the OTP.');
+      return { recipientID, otpRefID, amount: amt };
+    },
+    onSuccess: (v) => {
+      setEkoOtp(v);
+      setOtp('');
+      toast.info(`OTP sent to the sender (${sender.Mobile}).`);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const transferMut = useMutation({
     mutationFn: async () => {
-      if (amt <= 0) throw new Error('Enter a valid amount.');
-      if (overCap) throw new Error(`Amount exceeds the maximum per transfer (${inr(sender.DisplayLimit)}).`);
-      if (overLimit) throw new Error('Amount exceeds the sender limit.');
-      const res = await moneyTransfer({ sender, beneficiary, amount: amt, paymentType, remark });
+      check();
+      let provider: { recipientID: string; otp: string; otpRefID: string } | undefined;
+      let latitude = '';
+      let longitude = '';
+      if (isEko) {
+        if (!ekoOtp) throw new Error('Send the OTP first.');
+        if (otp.length < 4) throw new Error('Enter the OTP the sender received.');
+        provider = { recipientID: ekoOtp.recipientID, otp, otpRefID: ekoOtp.otpRefID };
+        const pos = await getPosition({ timeoutMs: 5000 });
+        if (pos.status === 'ok') {
+          latitude = pos.latitude;
+          longitude = pos.longitude;
+        }
+      }
+      // No remark: the counter never used it, and the API takes it as optional.
+      const res = await moneyTransfer({ sender, beneficiary, amount: amt, paymentType, provider, latitude, longitude });
       if (!res.ok || !res.data) throw new Error(res.message || 'Transfer failed.');
       return res.data;
     },
@@ -918,7 +1210,7 @@ function TransferModal({
   });
 
   return (
-    <Modal open onClose={onClose} title="Send money" size="md">
+    <PanelCard title="Send money" subtitle={`From ${sender.Name} · ${sender.Mobile}`} onClose={onClose}>
       <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50/60 px-4 py-3">
         <p className="text-sm font-semibold text-slate-800">{beneficiary.Name}</p>
         <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
@@ -931,11 +1223,13 @@ function TransferModal({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          transferMut.mutate();
+          if (isEko && !ekoOtp) ekoOtpMut.mutate();
+          else transferMut.mutate();
         }}
       >
         <Input
           label="Amount (₹)"
+          disabled={!!ekoOtp}
           type="number"
           step="1"
           placeholder="0"
@@ -943,19 +1237,23 @@ function TransferModal({
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           error={
-            overCap
-              ? `Exceeds max per transfer (${inr(sender.DisplayLimit)})`
+            notWhole
+              ? 'Whole rupees only'
+              : overCap
+              ? `Exceeds max per transfer (${inr(perTxnCap)})`
               : overLimit
                 ? `Exceeds remaining limit (${inr(sender.RemainingLimit)})`
                 : undefined
           }
           hint={
-            sender.DisplayLimit > 0
-              ? `Remaining limit: ${inr(sender.RemainingLimit)} · Max per transfer: ${inr(sender.DisplayLimit)}`
+            Number.isFinite(perTxnCap)
+              ? `Remaining limit: ${inr(sender.RemainingLimit)} · Max per transfer: ${inr(perTxnCap)}`
               : `Remaining limit: ${inr(sender.RemainingLimit)}`
           }
         />
 
+        {/* Eko sends IMPS only, so the mode choice is not offered there. */}
+        {!isEko && (
         <div>
           <span className="mb-1.5 block text-sm font-medium text-slate-700">Transfer mode</span>
           <div className="flex gap-2">
@@ -976,58 +1274,158 @@ function TransferModal({
             ))}
           </div>
         </div>
+        )}
 
-        <Input
-          label="Remark (optional)"
-          placeholder="Note for this transfer"
-          value={remark}
-          onChange={(e) => setRemark(e.target.value)}
-        />
+        {ekoOtp && (
+          <div className="rounded-lg border border-brand-200 bg-brand-50/40 p-3">
+            <Input
+              label="OTP sent to the sender"
+              placeholder="Enter OTP"
+              inputMode="numeric"
+              autoFocus
+              maxLength={8}
+              value={otp}
+              onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+              hint={`Ask the sender for the OTP Eko sent to ${sender.Mobile}.`}
+            />
+            <div className="mt-2 flex gap-3 text-xs">
+              <button
+                type="button"
+                className="font-semibold text-brand-700 hover:underline disabled:opacity-50"
+                disabled={ekoOtpMut.isPending}
+                onClick={() => ekoOtpMut.mutate()}
+              >
+                Resend OTP
+              </button>
+              <button
+                type="button"
+                className="text-slate-500 hover:underline"
+                onClick={() => {
+                  setEkoOtp(null);
+                  setOtp('');
+                }}
+              >
+                Change amount
+              </button>
+            </div>
+          </div>
+        )}
 
-        <div className="flex items-center justify-between border-t border-slate-100 pt-4">
-          <p className="text-sm text-slate-500">
-            Payable: <span className="font-semibold text-slate-800">{inr(amt)}</span>
-          </p>
+        {/* In the app the pay button stays on screen above the keyboard, as on Recharge. */}
+        <div
+          className={cn(
+            'space-y-3 border-t border-slate-100 pt-4',
+            isMobile && 'sticky bottom-0 z-10 -mx-5 -mb-5 border-slate-200 bg-white px-5 pb-5',
+          )}
+        >
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-slate-500">Payable</span>
+            <span className="font-display text-lg font-bold tabular-nums text-slate-900">{inr(amt)}</span>
+          </div>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" loading={transferMut.isPending} disabled={amt <= 0 || overLimit}>
-              <Send className="size-4" />
-              Send {amt > 0 ? inr(amt) : ''}
-            </Button>
+            {isEko && !ekoOtp ? (
+              <Button type="submit" className="flex-1" loading={ekoOtpMut.isPending} disabled={amt <= 0 || overLimit || notWhole}>
+                <ShieldCheck className="size-4" />
+                Send OTP
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                className="flex-1"
+                loading={transferMut.isPending}
+                disabled={amt <= 0 || overLimit || notWhole || (isEko && otp.length < 4)}
+              >
+                <Send className="size-4" />
+                {isEko ? 'Confirm & send' : 'Send'} {amt > 0 ? inr(amt) : ''}
+              </Button>
+            )}
           </div>
         </div>
       </form>
-    </Modal>
+    </PanelCard>
   );
 }
 
-function TransferResultModal({ result, onClose }: { result: TransferResult; onClose: () => void }) {
-  const st = result.Status.toUpperCase();
-  const kind = st === 'SUCCESS' ? 'SUCCESS' : st === 'PENDING' || st === 'PROCESS' ? 'PENDING' : 'FAILED';
+// How long an open "In Process" popup keeps asking. Payout rails (RabiPay) answer "pending" on
+// send and settle by webhook a few seconds later; past this the Recent transfers list takes over.
+const STATUS_POLL_MS = 3000;
+const STATUS_POLL_FOR_MS = 120_000;
+
+function statusKind(status: string): 'SUCCESS' | 'PENDING' | 'FAILED' {
+  const st = status.toUpperCase();
+  return st === 'SUCCESS' ? 'SUCCESS' : st === 'PENDING' || st === 'PROCESS' ? 'PENDING' : 'FAILED';
+}
+
+function TransferResultPanel({ result, onClose }: { result: TransferResult; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [openedAt] = useState(() => Date.now());
+  const watch = statusKind(result.Status) === 'PENDING' && result.TransactionMasterID > 0;
+
+  // While the transfer is in process, re-read it from the caller's own transactions until the
+  // webhook / status check settles it, so the popup turns into Successful or Failed by itself.
+  const liveQ = useQuery({
+    queryKey: ['dmt', 'transfer-status', result.TransactionMasterID],
+    enabled: watch,
+    queryFn: async () => {
+      const rows = await fetchRecentTransactions(30);
+      return rows.find((r) => Number(getField(r, 'TransactionMasterID') ?? 0) === result.TransactionMasterID) ?? null;
+    },
+    refetchInterval: (q) => {
+      const row = q.state.data;
+      const settled = row && statusKind(String(getField(row, 'Status') ?? 'PENDING')) !== 'PENDING';
+      return settled || Date.now() - openedAt > STATUS_POLL_FOR_MS ? false : STATUS_POLL_MS;
+    },
+  });
+
+  const live = liveQ.data;
+  const liveStatus = live ? String(getField(live, 'Status') ?? '') : '';
+  const kind = statusKind(liveStatus && statusKind(liveStatus) !== 'PENDING' ? liveStatus : result.Status);
+  const settledNow = watch && kind !== 'PENDING';
+  const refNo = (settledNow && String(getField(live!, 'ProviderRefNo') ?? '')) || result.ProviderRefNo;
+  const message = settledNow
+    ? String(getField(live!, 'Description') ?? '') ||
+      (kind === 'SUCCESS' ? 'The amount has been credited to the account.' : 'The transfer failed and the amount was refunded.')
+    : result.Message;
+  const stillPolling = watch && kind === 'PENDING' && Date.now() - openedAt <= STATUS_POLL_FOR_MS;
+
+  // Once it settles, refresh the list and the wallet (a failure refunds it).
+  const [refreshed, setRefreshed] = useState(false);
+  if (settledNow && !refreshed) {
+    setRefreshed(true);
+    qc.invalidateQueries({ queryKey: ['dmt', 'recent'] });
+    qc.invalidateQueries({ queryKey: ['my-wallets'] });
+  }
   return (
-    <Modal open onClose={onClose} title="Transfer status" size="sm">
-      <div className="flex flex-col items-center px-2 pb-2 text-center">
+    <PanelCard title="Transfer status" onClose={onClose}>
+      <div className="flex flex-col items-center text-center">
         {kind === 'SUCCESS' ? (
-          <CheckCircle2 className="size-16 text-success-500" />
+          <CheckCircle2 className="size-12 text-success-500" />
         ) : kind === 'PENDING' ? (
-          <Clock3 className="size-16 text-amber-500" />
+          <Clock3 className="size-12 text-warning-500" />
         ) : (
-          <XCircle className="size-16 text-danger-500" />
+          <XCircle className="size-12 text-danger-500" />
         )}
         <p
           className={cn(
-            'mt-3 font-display text-xl font-extrabold',
+            'mt-3 font-display text-lg font-bold',
             kind === 'SUCCESS' && 'text-success-600',
-            kind === 'PENDING' && 'text-amber-600',
+            kind === 'PENDING' && 'text-warning-600',
             kind === 'FAILED' && 'text-danger-600',
           )}
         >
           {kind === 'SUCCESS' ? 'Transfer Successful' : kind === 'PENDING' ? 'Transfer In Process' : 'Transfer Failed'}
         </p>
-        <p className="mt-1 font-display text-3xl font-extrabold text-slate-800 tabular-nums">{inr(result.Amount)}</p>
-        {result.Message && <p className="mt-2 max-w-sm text-sm text-slate-500">{result.Message}</p>}
+        <p className="mt-1 font-display text-2xl font-bold text-slate-800 tabular-nums">{inr(result.Amount)}</p>
+        {message && <p className="mt-2 max-w-sm text-sm text-slate-500">{message}</p>}
+        {stillPolling && (
+          <p className="mt-2 flex items-center gap-1.5 text-xs text-slate-400">
+            <span className="size-2 animate-pulse rounded-full bg-warning-500" />
+            Checking status…
+          </p>
+        )}
 
         <div className="mt-4 w-full divide-y divide-slate-100 rounded-xl border border-slate-200 text-left text-sm">
           <ResultRow label="Account" value={result.AccountNo} mono />
@@ -1035,15 +1433,15 @@ function TransferResultModal({ result, onClose }: { result: TransferResult; onCl
           {result.TransactionMasterID > 0 && (
             <ResultRow label="Transaction ID" value={String(result.TransactionMasterID)} mono />
           )}
-          {result.ProviderRefNo && <ResultRow label="Reference" value={result.ProviderRefNo} mono />}
+          {refNo && <ResultRow label={settledNow && kind === 'SUCCESS' ? 'UTR' : 'Reference'} value={refNo} mono />}
           {result.ClosingBalance > 0 && <ResultRow label="Closing balance" value={inr(result.ClosingBalance)} mono />}
         </div>
 
         <Button className="mt-5 w-full" onClick={onClose}>
-          Done
+          New transfer
         </Button>
       </div>
-    </Modal>
+    </PanelCard>
   );
 }
 
@@ -1131,13 +1529,6 @@ function OtpInline(props: OtpCoreProps) {
   );
 }
 
-function OtpModal(props: OtpCoreProps & { title: string; onClose: () => void }) {
-  return (
-    <Modal open onClose={props.onClose} title={props.title} size="sm">
-      <OtpInline {...props} />
-    </Modal>
-  );
-}
 
 /* -------------------------------------------------------------------------- */
 /* Recent transfers                                                             */
@@ -1251,3 +1642,4 @@ function RecentTransfers({ rows, loading }: { rows: Record<string, unknown>[]; l
     </div>
   );
 }
+

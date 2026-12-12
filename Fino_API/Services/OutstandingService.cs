@@ -137,6 +137,47 @@ namespace FintechApp.Services
         private async Task<decimal> EffectiveLimit(CashCollectionMaster row)
             => row.HasExplicitLimit ? row.MaxOutstanding : await GetDefaultCreditLimit();
 
+        /// <summary>Key Setting: when on, only users the admin picked have the cash-collection facility.</summary>
+        private const string SelectedUsersOnlyKey = "CashCollectionSelectedUsersOnly";
+
+        public async Task<bool> IsSelectedUsersOnly()
+        {
+            try
+            {
+                var setting = await _settingRepo.GetByKey(SelectedUsersOnlyKey);
+                if (setting == null || !setting.IsOn) return false;
+                string v = (setting.Value ?? string.Empty).Trim();
+                return !(v.EqualsIgnoreCase("false") || v == "0" || v.EqualsIgnoreCase("off") || v.EqualsIgnoreCase("no"));
+            }
+            catch (Exception ex)
+            {
+                _logger.Write(ex);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Does this user have the cash-collection facility? Admin and support always do; with the
+        /// selected-users switch off, everybody does (the behaviour before the switch existed).
+        /// </summary>
+        public async Task<bool> IsUserEnabled(int userID)
+        {
+            if (userID <= 0) return false;
+            if (!await IsEnabled()) return false;
+            if (!await IsSelectedUsersOnly()) return true;
+            var row = await _masterRepo.GetLiveByUserID(userID);
+            return row?.IsCashCollectionEnabled ?? false;
+        }
+
+        public async Task<string> SetUserEnabled(int userID, bool enabled)
+        {
+            if (userID <= 0) return Messages.Common.Message.InvalidRequest;
+            if (await _masterRepo.EnsureRow(userID) == null)
+                return "Could not open a cash-collection record for this user.";
+            int updated = await _masterRepo.SetCashCollectionEnabled(userID, enabled);
+            return updated > 0 ? StatusType.Ok : "The cash-collection access could not be saved.";
+        }
+
         public async Task<string> CheckCreditAllowed(int userID, decimal amount)
         {
             if (amount <= 0) return Messages.Common.Message.InvalidAmount;
@@ -145,6 +186,10 @@ namespace FintechApp.Services
 
             var row = await _masterRepo.EnsureRow(userID);
             if (row == null) return "Could not read the credit standing for this user.";
+
+            // Per-user access: only the accounts an admin picked may take funds on credit.
+            if (await IsSelectedUsersOnly() && !row.IsCashCollectionEnabled)
+                return "Cash collection (credit) is not enabled for this account. An admin can enable it under Funds → Outstanding.";
 
             decimal limit = await EffectiveLimit(row);
             if (limit <= 0) return NoLimitMessage;

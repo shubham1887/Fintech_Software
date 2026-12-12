@@ -1,3 +1,4 @@
+using FintechApp.Helpers;
 using FintechApp.Interfaces.Repositories;
 using FintechApp.Interfaces.Services;
 using Hangfire;
@@ -97,7 +98,7 @@ namespace FintechApp.Jobs
                     if (string.IsNullOrWhiteSpace(user.MobileNumber)) { skipped++; continue; }
 
                     string parentName = user.ParentID.HasValue && usersById.TryGetValue(user.ParentID.Value, out var parent)
-                        ? parent.FirmName ?? string.Empty
+                        ? PartyName.Of(parent)
                         : string.Empty;
 
                     await collection.SendReminder(user, debtor.Outstanding, parentName);

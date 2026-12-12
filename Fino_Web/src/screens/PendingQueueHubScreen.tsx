@@ -1,5 +1,5 @@
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Clock, RefreshCw } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { inr } from '@/lib/format';
@@ -61,8 +61,19 @@ function ageLabel(hours: number): string {
  * Recharge and DMT still open their own descriptions (provider switching, the global transfer
  * hold); everything else opens the generic one.
  */
+const KIND_SEQUENCE = ['RECHARGE', 'BBPS', 'DMT', 'PAYOUT', 'AEPS', 'MATM', 'CASHDEPOSIT'];
+function kindRank(kind: string): number {
+  const i = KIND_SEQUENCE.indexOf((kind ?? '').toUpperCase());
+  return i < 0 ? KIND_SEQUENCE.length : i;
+}
+
 export function PendingQueueHubScreen({ def }: CustomScreenProps) {
-  const [openKind, setOpenKind] = useState<QueueItem | null>(null);
+  // The open queue lives in the URL (?kind=BBPS), so the header's work-queue icons can link
+  // straight to one service's queue, and Back / a bookmark / a refresh keep it open.
+  const [params, setParams] = useSearchParams();
+  const kindParam = (params.get('kind') ?? '').toUpperCase();
+  const setOpenKind = (q: QueueItem | null) =>
+    setParams(q ? { kind: q.Kind } : {}, { replace: false });
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['pending-queues'],
@@ -72,6 +83,10 @@ export function PendingQueueHubScreen({ def }: CustomScreenProps) {
       return res.ok ? (res.data as QueueSummary) : null;
     },
   });
+
+  // A ?kind= this install does not sell (switched off since the link was made) falls back to the
+  // list of queues rather than an empty workbench.
+  const openKind = kindParam ? data?.Queues.find((q) => q.Kind.toUpperCase() === kindParam) ?? null : null;
 
   if (openKind) {
     const family =
@@ -84,12 +99,15 @@ export function PendingQueueHubScreen({ def }: CustomScreenProps) {
         <Button variant="outline" size="sm" className="mb-3" onClick={() => setOpenKind(null)}>
           <ArrowLeft className="size-4" /> All queues
         </Button>
-        <PendingTxnScreen def={{ ...def, title: `Pending ${openKind.Label}` }} family={family} />
+        <PendingTxnScreen key={openKind.Kind} def={{ ...def, title: `Pending ${openKind.Label}` }} family={family} />
       </>
     );
   }
 
-  const queues = data?.Queues ?? [];
+  // Same left-to-right sequence as the work-queue strip, so a card sits where its icon does.
+  const queues = [...(data?.Queues ?? [])].sort(
+    (x, y) => kindRank(x.Kind) - kindRank(y.Kind) || x.Label.localeCompare(y.Label),
+  );
 
   return (
     <>

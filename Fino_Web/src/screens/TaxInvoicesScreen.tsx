@@ -11,7 +11,7 @@ import { cn } from '@/lib/cn';
 import { useCsvDownload } from '@/lib/exportAll';
 import { useAuth } from '@/features/auth/AuthContext';
 import {
-  DIRECTIONS, DOCUMENT_TYPES, canRaiseDocument, documentTypeLabel, irnTone, statusTone, currentFyRange,
+  DIRECTIONS, DOCUMENT_TYPES, canRaiseDocument, documentTypeLabel, irnTone, statusTone, todayRange,
 } from '@/lib/gstDocs';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody } from '@/components/ui/Card';
@@ -108,7 +108,7 @@ interface Filters {
 }
 
 function defaultFilters(): Filters {
-  const fy = currentFyRange();
+  const fy = todayRange();
   return { from: fy.from, to: fy.to, direction: '', documentType: '', partyUserId: '' };
 }
 

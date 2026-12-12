@@ -12,7 +12,7 @@ import { useBrand } from '@/theme/BrandProvider';
 import { useUISettings } from '@/theme/UISettingsProvider';
 import { headerStyleFor, type HeaderStyle, type TabStyle } from '@/theme/mobileLayouts';
 import { inr } from '@/lib/format';
-import { roleLabel } from '@/lib/roles';
+import { accountName, roleLabel } from '@/lib/roles';
 import { cn } from '@/lib/cn';
 import { haptic, setNativeStatusBar } from '@/lib/native';
 import { useBalanceMasked } from '@/lib/balanceMask';
@@ -20,10 +20,11 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { NewsBanner } from './NewsBanner';
 import { NotificationsBell } from './NotificationsBell';
 import { SystemDownBanner } from './SystemDownBanner';
-import { WorkQueueStrip } from './WorkQueueStrip';
+import { WorkQueueButton } from './WorkQueueStrip';
 import { pickIcon } from './iconMap';
 import { resolveHref } from './resolveRoute';
 import { BrandBadge } from '@/components/ui/BrandMark';
+import { WhatsAppHeaderButton, WhatsAppMenuBadge } from '@/features/whatsapp/WhatsAppLauncher';
 
 /**
  * The console's phone layout — used inside the Android shell and on phone-sized browsers.
@@ -87,13 +88,10 @@ export function MobileShell() {
 
       <main id="app-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
         <div className="px-4 pb-28 pt-4">
-          {/* Same strip as the desktop console — a retailer's phone is where "is my fund request
-              approved yet?" actually gets asked. Horizontally scrollable, so a narrow handset
-              never has to wrap it onto a second line. */}
+          {/* Work queues are an icon in the app bar (WorkQueueButton), not a strip in the page. */}
           {/* Unconditional, even on the hero home: the counter operator is the person who will
               otherwise try a recharge and be refused without being told why. */}
           <SystemDownBanner className="mb-3" />
-          {!heroHome && <WorkQueueStrip className="mb-3" />}
           {onHome && !heroHome && <NewsBanner className="mb-3" />}
           <Outlet />
         </div>
@@ -112,7 +110,7 @@ function MobileHeader({ showBalance, headerStyle }: { showBalance: boolean; head
   const { user } = useAuth();
   const { appName } = useBrand();
 
-  const name = user?.PersonName?.trim() || user?.FirmName?.trim() || 'User';
+  const name = accountName(user);
 
   return (
     <header className="shrink-0 text-[var(--ui-fore)]" style={headerStyleFor(headerStyle)}>
@@ -127,6 +125,8 @@ function MobileHeader({ showBalance, headerStyle }: { showBalance: boolean; head
           </span>
         </Link>
 
+        <WhatsAppHeaderButton />
+        <WorkQueueButton />
         <NotificationsBell />
       </div>
 
@@ -284,7 +284,7 @@ function MoreSheet({ onClose, headerStyle }: { onClose: () => void; headerStyle:
   const { data, isLoading } = useQuery({ queryKey: ['menu'], queryFn: getMenu, staleTime: 300_000 });
 
   const sections = useMemo(() => (data ?? []).filter((n) => !/dashboard/i.test(n.name)), [data]);
-  const name = user?.PersonName?.trim() || user?.FirmName?.trim() || 'User';
+  const name = accountName(user);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-canvas animate-rise">
@@ -398,10 +398,11 @@ function MenuSection({ node, onNavigate }: { node: MenuNode; onNavigate: () => v
       <div className="overflow-hidden rounded-card border border-slate-200/70 bg-white shadow-card">
         {rows.map((row, i) => {
           const Icon = pickIcon(row.name, row.icon);
+          const href = resolveHref(row);
           return (
             <Link
               key={`${row.name}-${i}`}
-              to={resolveHref(row)}
+              to={href}
               onClick={() => {
                 haptic();
                 onNavigate();
@@ -413,6 +414,7 @@ function MenuSection({ node, onNavigate }: { node: MenuNode; onNavigate: () => v
             >
               <Icon className="size-[18px] shrink-0 text-slate-400" />
               <span className="min-w-0 flex-1 truncate text-sm text-slate-700">{row.name}</span>
+              {href === '/s/WhatsApp' && <WhatsAppMenuBadge className="ml-0" />}
               <ChevronRight className="size-4 shrink-0 text-slate-300" />
             </Link>
           );

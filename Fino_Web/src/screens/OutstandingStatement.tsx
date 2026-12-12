@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { format } from 'date-fns';
+import { format, startOfMonth, subDays } from 'date-fns';
 import { Download, Search as SearchIcon } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
-import { inr } from '@/lib/format';
+import { inr, apiDate } from '@/lib/format';
 import { getField } from '@/lib/row';
 import { exportToCsv } from '@/lib/csv';
 import { cn } from '@/lib/cn';
@@ -29,11 +29,26 @@ const PAGE_SIZE = 100;
  *
  * Endpoint: CashCollection/Statement.
  */
-export function OutstandingStatement({ userId, parentId = 0 }: { userId: number; parentId?: number }) {
+export function OutstandingStatement({
+  userId, parentId = 0, defaultRange = 'today',
+}: {
+  userId: number;
+  parentId?: number;
+  /**
+   * Where the dates start. 'today' matches every other dated screen; the caller's OWN ledger
+   * opens on the month, because credit is given and collected days apart and a today-only view
+   * of your own account is almost always an empty table.
+   */
+  defaultRange?: 'today' | 'month';
+}) {
   const toast = useToast();
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [applied, setApplied] = useState({ fromDate: '', toDate: '' });
+  // The presets reach back in one click.
+  const today = apiDate(new Date());
+  const initialFrom = defaultRange === 'month' ? apiDate(startOfMonth(new Date())) : today;
+  const [fromDate, setFromDate] = useState(initialFrom);
+  const [toDate, setToDate] = useState(today);
+  const [applied, setApplied] = useState({ fromDate: initialFrom, toDate: today });
+  const [kind, setKind] = useState<'all' | 'credit' | 'debit'>('all');
   const [page, setPage] = useState(0);
   const [exporting, setExporting] = useState(false);
 
@@ -57,13 +72,24 @@ export function OutstandingStatement({ userId, parentId = 0 }: { userId: number;
   });
 
   const rowsRaw = data ? getField(data, 'Rows') : null;
-  const rows: Row[] = Array.isArray(rowsRaw) ? (rowsRaw as Row[]) : [];
+  const allRows: Row[] = Array.isArray(rowsRaw) ? (rowsRaw as Row[]) : [];
+  const rows = kind === 'all' ? allRows
+    : allRows.filter((r) => Number(getField(r, kind === 'credit' ? 'Credit' : 'Debit') ?? 0) > 0);
+  const totalCredit = Number(getField(data ?? {}, 'TotalCredit') ?? 0);
+  const totalDebit = Number(getField(data ?? {}, 'TotalDebit') ?? 0);
   const totalCount = Number(getField(data ?? {}, 'TotalCount') ?? 0);
   const currentOutstanding = Number(getField(data ?? {}, 'CurrentOutstanding') ?? 0);
   const maxOutstanding = Number(getField(data ?? {}, 'MaxOutstanding') ?? 0);
   const pageCount = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
   const runSearch = () => { setApplied({ fromDate, toDate }); setPage(0); };
+  const preset = (f: string, t: string) => { setFromDate(f); setToDate(t); setApplied({ fromDate: f, toDate: t }); setPage(0); };
+  const presets: [string, () => void][] = [
+    ['Today', () => preset(today, today)],
+    ['7 days', () => preset(apiDate(subDays(new Date(), 6)), today)],
+    ['This month', () => preset(apiDate(startOfMonth(new Date())), today)],
+    ['All time', () => preset('', '')],
+  ];
 
   /**
    * Export the WHOLE filtered window, not the page on screen.
@@ -129,37 +155,61 @@ export function OutstandingStatement({ userId, parentId = 0 }: { userId: number;
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex items-center gap-5">
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Outstanding now</div>
-            <div className="text-sm font-semibold tabular-nums text-warning-600">{inr(currentOutstanding)}</div>
+      {/* Position: what is owed now, against what was allowed, and what moved in the period. */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {[
+          ['Outstanding now', inr(currentOutstanding), 'text-warning-600'],
+          ['Credit limit', maxOutstanding > 0 ? inr(maxOutstanding) : 'No credit', 'text-slate-800'],
+          ['Available', maxOutstanding > 0 ? inr(Math.max(0, maxOutstanding - currentOutstanding)) : '—', 'text-success-600'],
+          ['Credit in period', inr(totalCredit), 'text-slate-800'],
+          ['Collected in period', inr(totalDebit), 'text-slate-800'],
+        ].map(([label, value, tone]) => (
+          <div key={label} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</div>
+            {/* Never "₹0.00 / No credit" while the first answer is on its way: on a credit
+                screen that reads as "you owe nothing", even for a second. */}
+            {data ? (
+              <div className={cn('mt-0.5 text-base font-semibold tabular-nums', tone)}>{value}</div>
+            ) : (
+              <Skeleton className="mt-1.5 h-4 w-20" />
+            )}
           </div>
-          <span className="h-8 w-px bg-slate-200/80" />
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Credit limit</div>
-            <div className="text-sm font-semibold tabular-nums text-slate-800">
-              {maxOutstanding > 0 ? inr(maxOutstanding) : 'No credit'}
-            </div>
-          </div>
-          <span className="h-8 w-px bg-slate-200/80" />
-          <div>
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Entries</div>
-            <div className="text-sm font-semibold tabular-nums text-slate-800">{totalCount}</div>
-          </div>
-        </div>
+        ))}
+      </div>
 
-        <div className="flex items-end gap-2">
-          <Input label="From" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-          <Input label="To" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
-          <Button size="sm" onClick={runSearch} loading={isFetching}>
-            <SearchIcon className="size-4" />
-          </Button>
-          <Button size="sm" variant="outline" onClick={exportAll} loading={exporting} disabled={totalCount === 0}>
-            <Download className="size-4" />
-            CSV
-          </Button>
+      <div className="flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-3">
+        <div className="w-36"><Input label="From" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} /></div>
+        <div className="w-36"><Input label="To" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} /></div>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-slate-500">Entries</span>
+          <select
+            className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 focus:border-brand-400 focus:outline-none"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as 'all' | 'credit' | 'debit')}
+          >
+            <option value="all">All entries</option>
+            <option value="credit">Credit given</option>
+            <option value="debit">Collections</option>
+          </select>
+        </label>
+        <Button onClick={runSearch} loading={isFetching}>
+          <SearchIcon className="size-4" />
+          Apply
+        </Button>
+        <div className="flex gap-1">
+          {presets.map(([label, fn]) => (
+            <button key={label} type="button" onClick={fn}
+              className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-white hover:text-slate-700">
+              {label}
+            </button>
+          ))}
         </div>
+        <div className="flex-1" />
+        <span className="self-center text-xs text-slate-400">{totalCount} entr{totalCount === 1 ? 'y' : 'ies'}</span>
+        <Button variant="outline" onClick={exportAll} loading={exporting} disabled={totalCount === 0}>
+          <Download className="size-4" />
+          Export CSV
+        </Button>
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -218,7 +268,7 @@ export function OutstandingStatement({ userId, parentId = 0 }: { userId: number;
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-500">{money(getField(r, 'WalletOpening'))}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-500">{money(getField(r, 'WalletClosing'))}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{String(getField(r, 'TypeLabel') ?? '')}</td>
-                    <td className="px-3 py-2.5 text-slate-600">{String(getField(r, 'Remark') ?? '')}</td>
+                    <td className="min-w-[260px] max-w-[380px] px-3 py-2.5 text-slate-600">{String(getField(r, 'Remark') ?? '')}</td>
                   </tr>
                 );
               })

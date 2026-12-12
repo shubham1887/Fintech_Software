@@ -15,7 +15,9 @@ function crumbsFromPath(pathname: string): string[] {
       decodeURIComponent(seg)
         .replace(/[-_]/g, ' ')
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .replace(/\b\w/g, (c) => c.toUpperCase()),
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+        // Brand names the camel-case split would break apart.
+        .replace(/\bWhats App\b/g, 'WhatsApp'),
     );
 }
 

@@ -22,5 +22,6 @@ namespace FintechApp.Interfaces.Services
         Task<MpinStatusResponse> GetMpinStatus(int userId);
         Task<string> SetMpin(SetMpinRequest request, int userId, string ipAddress);
         Task<string> VerifyMpin(VerifyMpinRequest request, int userId);
+        Task<string> SetMpinEnabled(SetMpinEnabledRequest request, int userId);
     }
 }

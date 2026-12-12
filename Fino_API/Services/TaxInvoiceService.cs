@@ -254,6 +254,7 @@ namespace FintechApp.Services
                 {
                     t.TransactionMasterID, t.UserID, t.ServiceID, t.OperatorID, t.ProviderID,
                     t.Amount, t.AdminCommission, t.AdminGST, t.ProviderCommission, t.Status, t.DateTime, t.ReferenceNo,
+                    t.NetCommission, t.RetailerTotalCharge, t.RetailerBaseCharge, t.RetailerGST,
                 })
                 .ToListAsync();
 
@@ -283,6 +284,24 @@ namespace FintechApp.Services
                 // service's remark below; it is deliberately not mixed in here.
                 decimal ourCharge = group.Sum(t => t.AdminCommission + t.AdminGST);
 
+                // CHARGE basis (DMT, payout, verification): the supply is the fee THIS party paid
+                // per transaction — the charge debited from their wallet, GST included. It used to
+                // be AdminCommission + AdminGST, which is the admin's margin after the provider's
+                // own charge (e.g. ₹13 charged, ₹12.52 paid to the provider, ₹0.48 margin), so a
+                // month of ₹4,566.60 in charges was invoiced as ₹26.05.
+                //
+                // Each settled transaction already carries the charge split the retailer was
+                // shown (RetailerBaseCharge + RetailerGST = RetailerTotalCharge, negative = paid).
+                // A transaction from before that stamp falls back to its net debit (a negative
+                // NetCommission is a charge, GST-inclusive).
+                decimal ChargePaid(decimal total, decimal net) =>
+                    total < 0m ? -total : (net < 0m ? -net : 0m);
+                decimal chargeGross = group.Sum(t => ChargePaid(t.RetailerTotalCharge, t.NetCommission));
+                bool allStamped = group.All(t => t.RetailerTotalCharge >= 0m && t.NetCommission >= 0m
+                                              || (t.RetailerTotalCharge < 0m && t.RetailerBaseCharge < 0m));
+                decimal stampedBase = group.Where(t => t.RetailerTotalCharge < 0m).Sum(t => -t.RetailerBaseCharge);
+                decimal stampedGst = group.Where(t => t.RetailerTotalCharge < 0m).Sum(t => -t.RetailerGST);
+
                 var tax = await _engine.Resolve(new TaxResolutionContext
                 {
                     Direction = TaxDirection.Sale,
@@ -293,7 +312,7 @@ namespace FintechApp.Services
                     TransactionDate = request.PeriodTo.Date,
                     GrossValue = gross,
                     CommissionValue = ourCharge,
-                    ChargeValue = ourCharge,
+                    ChargeValue = chargeGross,
                     // A per-transaction charge is deducted from the wallet inclusive of tax, the
                     // same way a top-up is collected inclusive of it.
                     IsTaxInclusive = true,
@@ -309,12 +328,26 @@ namespace FintechApp.Services
                     continue;
                 }
 
+                // Print the split each transaction was actually settled at, so the invoice agrees
+                // with the retailer's own ledger to the paisa (the engine backing 18% out of the
+                // month's total lands a few paise away from the sum of per-transaction splits).
+                Dictionary<int, (decimal Taxable, decimal Tax)>? perTxn = null;
+                if (string.Equals(tax.BillingBasis, BillingBasis.Charge, StringComparison.OrdinalIgnoreCase)
+                    && allStamped && stampedBase > 0m && tax.TotalTax > 0m)
+                {
+                    ApplyStampedSplit(tax, Math.Round(stampedBase, 2), Math.Round(stampedGst, 2), Math.Round(chargeGross, 2));
+                    perTxn = group.ToDictionary(t => t.TransactionMasterID,
+                        t => t.RetailerTotalCharge < 0m
+                            ? (Math.Round(-t.RetailerBaseCharge, 2), Math.Round(-t.RetailerGST, 2))
+                            : (0m, 0m));
+                }
+
                 if (tax.TaxableValue <= 0m)
                 {
                     result.SkippedUnresolved += group.Count();
                     result.Warnings.Add($"Service {group.Key.ServiceID} for party {party.UserID}: nothing to bill "
                                       + $"(basis {tax.BillingBasis}, taxable 0 from {group.Count()} transaction(s)). "
-                                      + "Either no charge was levied, or AdminCommission is not where this service records it.");
+                                      + "No charge was levied on these transactions (a charge-basis service bills the fee the party paid; a commission-basis one bills AdminCommission).");
                     continue;
                 }
 
@@ -323,10 +356,36 @@ namespace FintechApp.Services
                     documentType: DocumentTypeFor(tax),
                     description: $"{tax.BillingBasis.ToLowerInvariant()} for {request.PeriodFrom:dd-MMM} to {request.PeriodTo:dd-MMM-yyyy}",
                     sources: group.Select(t => (TxnId: t.TransactionMasterID, FundId: 0, t.DateTime,
-                                                Reference: t.ReferenceNo ?? string.Empty, Gross: t.Amount)).ToList());
+                                                Reference: t.ReferenceNo ?? string.Empty, Gross: t.Amount)).ToList(),
+                    perTransaction: perTxn);
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Replace the engine's back-calculated figures with the sum of the per-transaction
+        /// splits, keeping the engine's decision on WHICH tax applies (CGST+SGST or IGST) and its
+        /// rate. Any paisa left between total and base+tax becomes the round-off, as before.
+        /// </summary>
+        private static void ApplyStampedSplit(TaxResolutionResult tax, decimal taxable, decimal gst, decimal total)
+        {
+            tax.TaxableValue = taxable;
+            if (tax.IGSTRate > 0m || tax.IGSTAmount > 0m)
+            {
+                tax.IGSTAmount = gst;
+                tax.CGSTAmount = 0m;
+                tax.SGSTAmount = 0m;
+            }
+            else
+            {
+                tax.CGSTAmount = Math.Round(gst / 2m, 2);
+                tax.SGSTAmount = gst - tax.CGSTAmount;
+                tax.IGSTAmount = 0m;
+            }
+            tax.TotalTax = Math.Round(tax.CGSTAmount + tax.SGSTAmount + tax.IGSTAmount + tax.CessAmount, 2);
+            tax.RoundOff = Math.Round(total - taxable - tax.TotalTax, 2);
+            tax.InvoiceValue = Math.Round(taxable + tax.TotalTax + tax.RoundOff, 2);
         }
 
         // ── Shared ──────────────────────────────────────────────────────────────────────
@@ -588,6 +647,10 @@ namespace FintechApp.Services
                 Annexure = await _context.TaxInvoiceAnnexureLines.AsNoTracking()
                     .Where(a => a.TaxInvoiceHeaderID == taxInvoiceHeaderID && !a.IsDeleted)
                     .OrderBy(a => a.TransactionDate).ToListAsync(),
+                // A provider-commission invoice keeps its bills here instead (commission, GST, TDS per bill).
+                ProviderLines = await _context.ProviderInvoiceLines.AsNoTracking()
+                    .Where(a => a.TaxInvoiceHeaderID == taxInvoiceHeaderID && !a.IsDeleted)
+                    .OrderBy(a => a.TransactionDate).ToListAsync(),
                 EInvoice = await _context.EInvoiceLogs.AsNoTracking()
                     .Where(e => e.TaxInvoiceHeaderID == taxInvoiceHeaderID && !e.IsDeleted)
                     .OrderByDescending(e => e.EInvoiceLogID).FirstOrDefaultAsync(),
@@ -758,7 +821,8 @@ namespace FintechApp.Services
             InvoiceGenerationRequest request, InvoiceGenerationResult result, PartyInfo party,
             TaxResolutionResult tax, int serviceId, DateTime documentDate, bool consolidated,
             string documentType, string description,
-            List<(int TxnId, int FundId, DateTime DateTime, string Reference, decimal Gross)> sources)
+            List<(int TxnId, int FundId, DateTime DateTime, string Reference, decimal Gross)> sources,
+            IReadOnlyDictionary<int, (decimal Taxable, decimal Tax)>? perTransaction = null)
         {
             var doc = new GeneratedDocument
             {
@@ -866,6 +930,27 @@ namespace FintechApp.Services
 
                 foreach (var src in sources)
                 {
+                    // A charge is a fee per transaction, not a share of its value, so each annexure
+                    // row carries the split that transaction was settled at when one was given.
+                    if (perTransaction != null && src.TxnId > 0 && perTransaction.TryGetValue(src.TxnId, out var own))
+                    {
+                        _context.TaxInvoiceAnnexureLines.Add(new TaxInvoiceAnnexureLine
+                        {
+                            TaxInvoiceHeaderID = header.TaxInvoiceHeaderID,
+                            TaxInvoiceLineID = line.TaxInvoiceLineID,
+                            TransactionMasterID = src.TxnId,
+                            FundTransactionID = src.FundId,
+                            TransactionDate = src.DateTime,
+                            ReferenceNo = src.Reference,
+                            GrossValue = src.Gross,
+                            TaxableValue = own.Taxable,
+                            TaxAmount = own.Tax,
+                            DateTime = DateTime.UtcNow,
+                            UpdatedateTime = DateTime.UtcNow,
+                        });
+                        continue;
+                    }
+
                     _context.TaxInvoiceAnnexureLines.Add(new TaxInvoiceAnnexureLine
                     {
                         TaxInvoiceHeaderID = header.TaxInvoiceHeaderID,

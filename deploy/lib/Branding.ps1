@@ -707,7 +707,182 @@ function Write-AppDownloadPage {
 
     $path = Join-Path $appFolder 'index.html'
     [System.IO.File]::WriteAllText($path, $html, [System.Text.UTF8Encoding]::new($false))
+
+    # Whatever APK is in the folder now - just published or left from before - announces its own
+    # version, so every installed app is told to move to it. Never fails the install.
+    try { Publish-AppVersionManifest -UiFolder $UiFolder -ApkFileName $ApkFileName | Out-Null }
+    catch { Write-Warn2 "version.json could not be written: $($_.Exception.Message)" }
     return $path
+}
+
+# ---------------------------------------------------------------------------
+# Android self-update: version.json
+#
+# The app checks <portal>/app/version.json on launch, on resume and every half hour, and any phone
+# on an older versionCode is stopped and updated in-app. The numbers are read OUT OF THE APK being
+# published (its binary AndroidManifest.xml), never typed in or copied from clients.json, so the
+# file can never disagree with the APK beside it - a version.json ahead of its APK would put every
+# phone into an update loop it cannot finish.
+# ---------------------------------------------------------------------------
+function Get-ApkInfo {
+    <#
+        Reads package, versionCode and versionName from an APK's compiled AndroidManifest.xml
+        (Android binary XML). No Android SDK needed. Returns $null if the file is not an APK.
+    #>
+    param([Parameter(Mandatory = $true)] [string] $Path)
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $entry = $zip.GetEntry('AndroidManifest.xml')
+        if (-not $entry) { return $null }
+        $ms = New-Object System.IO.MemoryStream
+        $stream = $entry.Open()
+        try { $stream.CopyTo($ms) } finally { $stream.Dispose() }
+        $b = $ms.ToArray()
+    } finally { $zip.Dispose() }
+
+    if ($b.Length -lt 8 -or [BitConverter]::ToUInt16($b, 0) -ne 0x0003) { return $null }
+
+    $strings = @()
+    $resIds = @()
+    $result = [ordered]@{ Package = ''; VersionCode = 0; VersionName = '' }
+    $pos = [int][BitConverter]::ToUInt16($b, 2)
+
+    while ($pos + 8 -le $b.Length) {
+        $type = [BitConverter]::ToUInt16($b, $pos)
+        $size = [int][BitConverter]::ToUInt32($b, $pos + 4)
+        if ($size -le 0) { break }
+
+        if ($type -eq 0x0001) {
+            # String pool
+            $count = [int][BitConverter]::ToUInt32($b, $pos + 8)
+            $flags = [BitConverter]::ToUInt32($b, $pos + 16)
+            $start = $pos + [int][BitConverter]::ToUInt32($b, $pos + 20)
+            $utf8 = ($flags -band 0x100) -ne 0
+            $strings = New-Object string[] $count
+            for ($i = 0; $i -lt $count; $i++) {
+                $o = $start + [int][BitConverter]::ToUInt32($b, $pos + 28 + 4 * $i)
+                if ($utf8) {
+                    if ($b[$o] -band 0x80) { $o += 2 } else { $o += 1 }          # char count
+                    $n = [int]$b[$o]
+                    if ($n -band 0x80) { $n = (($n -band 0x7F) -shl 8) -bor $b[$o + 1]; $o += 2 } else { $o += 1 }
+                    $strings[$i] = [Text.Encoding]::UTF8.GetString($b, $o, $n)
+                } else {
+                    $n = [int][BitConverter]::ToUInt16($b, $o)
+                    if ($n -band 0x8000) { $n = (($n -band 0x7FFF) -shl 16) -bor [BitConverter]::ToUInt16($b, $o + 2); $o += 4 } else { $o += 2 }
+                    $strings[$i] = [Text.Encoding]::Unicode.GetString($b, $o, $n * 2)
+                }
+            }
+        } elseif ($type -eq 0x0180) {
+            # Resource-id map: attribute name index -> android:attr id
+            $n = ($size - 8) / 4
+            $resIds = for ($i = 0; $i -lt $n; $i++) { [BitConverter]::ToUInt32($b, $pos + 8 + 4 * $i) }
+        } elseif ($type -eq 0x0102) {
+            # First start-element is <manifest>
+            $attrStart = [int][BitConverter]::ToUInt16($b, $pos + 24)
+            $attrSize  = [int][BitConverter]::ToUInt16($b, $pos + 26)
+            $attrCount = [int][BitConverter]::ToUInt16($b, $pos + 28)
+            for ($i = 0; $i -lt $attrCount; $i++) {
+                $a = $pos + 16 + $attrStart + $i * $attrSize
+                $nameIdx = [int][BitConverter]::ToUInt32($b, $a + 4)
+                $raw     = [BitConverter]::ToUInt32($b, $a + 8)
+                $dtype   = $b[$a + 15]
+                $data    = [BitConverter]::ToUInt32($b, $a + 16)
+                $resId   = if ($nameIdx -lt $resIds.Count) { $resIds[$nameIdx] } else { 0 }
+                $name    = if ($nameIdx -lt $strings.Count) { $strings[$nameIdx] } else { '' }
+                $text    = if ($raw -ne 0xFFFFFFFF -and $raw -lt $strings.Count) { $strings[$raw] } else { '' }
+
+                if ($resId -eq 0x0101021b -or $name -eq 'versionCode') {
+                    $result.VersionCode = if ($dtype -eq 0x03) { [int]$text } else { [int]$data }
+                } elseif ($resId -eq 0x0101021c -or $name -eq 'versionName') {
+                    $result.VersionName = if ($dtype -eq 0x03) { $text } else { [string]$data }
+                } elseif ($name -eq 'package') {
+                    $result.Package = $text
+                }
+            }
+            break
+        }
+        $pos += $size
+    }
+
+    if ($result.VersionCode -le 0) { return $null }
+    return [pscustomobject]$result
+}
+
+function Publish-AppVersionManifest {
+    <#
+        Writes <ui>\app\version.json from the APK in <ui>\app\, and raises app-config.json's
+        minVersionCode to match.
+
+        version.json is what this build of the app reads. minVersionCode + forceUpdate in
+        app-config.json is what every OLDER build reads (they predate version.json) - raising it
+        is what moves the phones already out there onto the in-app updater, without anybody
+        having to remember to edit a number.
+
+        -Notes is shown on the phone's update screen. -Optional lets people postpone (once per
+        launch); by default an update is mandatory.
+    #>
+    param(
+        [Parameter(Mandatory = $true)] [string] $UiFolder,
+        [Parameter(Mandatory = $true)] [string] $ApkFileName,
+        [string] $Notes = '',
+        [switch] $Optional
+    )
+
+    $apk = Join-Path (Join-Path $UiFolder 'app') $ApkFileName
+    if (-not (Test-Path $apk)) { return $null }
+
+    $info = Get-ApkInfo -Path $apk
+    if (-not $info) {
+        Write-Warn2 "$ApkFileName could not be read as an Android app - version.json not written."
+        return $null
+    }
+
+    $hash = (Get-FileHash -Path $apk -Algorithm SHA256).Hash.ToLowerInvariant()
+    $length = (Get-Item $apk).Length
+    $manifestPath = Join-Path (Join-Path $UiFolder 'app') 'version.json'
+
+    # Keep the release notes / mandatory switch someone set by hand for this same build.
+    $previous = $null
+    if (Test-Path $manifestPath) { try { $previous = Get-Content $manifestPath -Raw | ConvertFrom-Json } catch { } }
+    $sameBuild = $previous -and [int]$previous.versionCode -eq $info.VersionCode -and $previous.sha256 -eq $hash
+    if (-not $Notes -and $sameBuild -and $previous.notes) { $Notes = [string]$previous.notes }
+    $mandatory = if ($Optional) { $false } elseif ($sameBuild -and $null -ne $previous.mandatory -and -not $PSBoundParameters.ContainsKey('Optional')) { [bool]$previous.mandatory } else { $true }
+
+    $manifest = [ordered]@{
+        versionCode = $info.VersionCode
+        versionName = $info.VersionName
+        package     = $info.Package
+        apk         = "/app/$ApkFileName"
+        sha256      = $hash
+        size        = $length
+        mandatory   = $mandatory
+        notes       = $Notes
+        publishedAt = if ($sameBuild -and $previous.publishedAt) { [string]$previous.publishedAt } else { (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz') }
+    }
+    [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+
+    # Older builds only know app-config.json.
+    $configPath = Join-Path $UiFolder 'app-config.json'
+    if (Test-Path $configPath) {
+        try {
+            $cfg = [ordered]@{}
+            (Get-Content $configPath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cfg[$_.Name] = $_.Value }
+            $portal = ([string]$cfg['portalUrl']).TrimEnd('/')
+            $current = if ($cfg.Contains('minVersionCode')) { [int]$cfg['minVersionCode'] } else { 0 }
+            if ($mandatory -and $current -lt $info.VersionCode) { $cfg['minVersionCode'] = $info.VersionCode }
+            if ($mandatory) { $cfg['forceUpdate'] = $true }
+            if ($portal) { $cfg['updateUrl'] = "$portal/app/$ApkFileName" }
+            [System.IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        } catch {
+            Write-Warn2 "app-config.json could not be updated for the new version: $($_.Exception.Message)"
+        }
+    }
+
+    Write-Ok ("Android update announced: {0} {1} (versionCode {2}){3}" -f $info.Package, $info.VersionName, $info.VersionCode,
+        $(if ($mandatory) { ' - every older phone must update' } else { ' - optional' }))
+    return $manifestPath
 }
 
 # ---------------------------------------------------------------------------
@@ -846,7 +1021,7 @@ function Set-FinoBranding {
 
     $config['loginHeadline'] = if ($LoginHeadline) { $LoginHeadline } else { "The control room for your $BrandName network." }
     $config['loginSubtext']  = if ($LoginSubtext) { $LoginSubtext } else {
-        'Recharges, money transfer, AEPS, wallets and settlements - one secure console for every role in your distribution chain.'
+        'Recharges, AEPS, bill payments, wallets and settlements - one secure console for every role in your distribution chain.'
     }
 
     # Same origin as the panel, written out rather than left blank: a blank value falls back to

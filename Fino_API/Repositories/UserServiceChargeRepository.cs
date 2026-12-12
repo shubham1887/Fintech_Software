@@ -27,6 +27,15 @@ namespace FintechApp.Repositories
             ) ?? new List<UserServiceCharge>();
         }
 
+        public async Task<List<UserServiceCharge>> GetForDay(DateTime day, int userId = 0)
+        {
+            DateTime start = day.Date, next = day.Date.AddDays(1);
+            var q = _context.UserServiceCharges.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.DateTime >= start && x.DateTime < next);
+            if (userId > 0) q = q.Where(x => x.UserID == userId);
+            return await q.ToListAsync();
+        }
+
         public async Task<List<UserServiceCharge>> GetByUserID(int userId)
         {
             var list = await GetAll();

@@ -21,6 +21,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import com.fintech.portal.BuildConfig
 import com.fintech.portal.config.ConfigStore
+import com.fintech.portal.location.LocationTracker
 import com.fintech.portal.push.PushManager
 import com.fintech.portal.util.SecureStore
 import com.fintech.portal.util.toColorOr
@@ -42,8 +43,29 @@ class NativeBridge(
     private val requestPermission: (String, (Boolean) -> Unit) -> Unit,
     private val onLogout: () -> Unit,
     private val onScrollAtTop: (Boolean) -> Unit,
-    private val onContentReady: () -> Unit
+    private val onContentReady: () -> Unit,
+    private val onLocationRequested: () -> Unit,
+    private val onUpdateCheckRequested: () -> Unit
 ) {
+
+    // ------------------------------------------------------------ location
+
+    /**
+     * The position the phone holds right now (synchronous; may be a minute old). Shape:
+     * { ok, status: ok|denied|off|unavailable, latitude, longitude, accuracy, time, provider, mock }
+     */
+    @JavascriptInterface
+    fun getLocation(): String = LocationTracker.toJson(activity).toString()
+
+    /** Take a fresh fix. Answers with the `native:location` event; asks for permission if needed. */
+    @JavascriptInterface
+    fun requestLocation() = onLocationRequested()
+
+    // -------------------------------------------------------------- update
+
+    /** Re-read version.json now (the site can call this after a release notice). */
+    @JavascriptInterface
+    fun checkForUpdate() = onUpdateCheckRequested()
 
     // ---------------------------------------------------------------- info
 

@@ -18,7 +18,6 @@ import { haptic } from '@/lib/native';
 import type { ServiceNames } from '@/lib/txn';
 import { QuickServices } from '@/components/dashboard/QuickServices';
 import { NewsBanner } from '@/components/layout/NewsBanner';
-import { WorkQueueStrip } from '@/components/layout/WorkQueueStrip';
 import { BalanceBlock } from './home/BalanceBlock';
 import { ServicesBlock } from './home/ServicesBlock';
 import { StatsBlock } from './home/StatsBlock';
@@ -111,19 +110,14 @@ export default function MobileHomePage() {
   );
 
   // The hero balance is full-bleed and bleeds up into the app bar, so MobileShell holds back
-  // the work-queue strip and the news banner on that layout and this screen places them
-  // directly under the hero instead. Same condition on both sides — never both, never neither.
+  // the news banner on that layout and this screen places it directly under the hero instead.
+  // Same condition on both sides — never both, never neither. (Work queues are in the app bar.)
   const ownsChrome = layout.showBalanceCard && layout.balanceStyle === 'hero';
 
   return (
     <div className={blockGapClass(layout.density)}>
       {balance}
-      {ownsChrome && (
-        <>
-          <WorkQueueStrip />
-          <NewsBanner />
-        </>
-      )}
+      {ownsChrome && <NewsBanner />}
       {/* The retailer's own shortcuts sit directly under the balance, above the full catalogue:
           on a phone the whole point is not having to hunt for the four things you do all day.
           Retailer only — no other role works a service grid from this screen, and the API refuses

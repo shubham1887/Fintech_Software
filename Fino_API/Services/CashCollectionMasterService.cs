@@ -146,16 +146,9 @@ namespace FintechApp.Services
             string authFail = await EnsureMayCollect(sender, request.ReceiverID);
             if (!authFail.EqualsIgnoreCase(StatusType.Ok)) return (authFail, string.Empty);
 
-            // The PIN is what makes this the collector's own act rather than a session someone
-            // walked up to. Checked after the authorisation above so a wrong target is never
-            // confirmed by a correct PIN. Asked for only where an MPIN is in force — the install's
-            // Key Setting or the user's own opt-in — the same rule the app-open gate applies; an
-            // install with MPIN switched off could never record a collection at all.
-            if (await IsMpinRequired(sender))
-            {
-                if (!int.TryParse(request.Pin, out int pin) || sender.Mpin != pin)
-                    return ("Invalid PIN.", string.Empty);
-            }
+            // The MPIN is enforced before this runs, by Security/MpinGuardFilter — only for users
+            // the MPIN is in force for, and against the hashed MPIN the user actually set. (This
+            // used to compare the legacy int Mpin column, so a correct MPIN read as "Invalid PIN".)
 
             var (fail, result) = await _outstanding.PostDebit(new OutstandingPosting
             {
@@ -215,14 +208,6 @@ namespace FintechApp.Services
 
         // ── Reading ─────────────────────────────────────────────────────────────────────────
 
-        /// <summary>Global Key Setting OR the user's own opt-in — mirrors CredentialService.GetMpinStatus.</summary>
-        private async Task<bool> IsMpinRequired(UserMaster user)
-        {
-            var setting = await _settingRepo.GetByKey("IsMpinEnabled");
-            bool globalOn = setting != null && setting.IsOn;
-            return globalOn || user.IsMpinEnabled;
-        }
-
         public async Task<(string failureMessage, SelectByUserIDResponse? data)> SelectUserOutstanding(int userID)
         {
             // The user has to exist before a standing row is created for them: EnsureRow inserts a
@@ -276,11 +261,12 @@ namespace FintechApp.Services
                 IsDefaultLimit = isDefaultLimit,
                 AvailableCredit = available < 0 ? 0m : available,
                 ParentID = parent?.UserMasterID ?? 0,
-                ParentName = parent?.FirmName ?? string.Empty,
+                ParentName = PartyName.Of(parent),
                 ParentMobile = parent?.MobileNumber ?? string.Empty,
                 UserID = userID,
                 UserName = user?.FirmName ?? string.Empty,
                 FeatureEnabled = await _outstanding.IsEnabled(),
+                UserEnabled = await _outstanding.IsUserEnabled(userID),
             });
         }
 
@@ -300,17 +286,61 @@ namespace FintechApp.Services
             bool isAdmin = callerTypeID == UserTypeCode.Admin || callerTypeID == UserTypeCode.SupportUser;
             HashSet<int>? visible = isAdmin ? null : UserHierarchy.GetDownlineIds(allUsers, callerID);
 
+            // Outstanding is owed along ONE edge of the network, so the list is the caller's
+            // DIRECT downline — the people who owe the caller. A downline's own downline owes
+            // them, not the caller, and appears only when the caller opens that user
+            // (ParentUserID), which is a look, not a claim. Admin and support open the users
+            // directly under the admin by default and may open any user in the network.
+            int rootID = callerID;
+            if (isAdmin && caller.ParentID.HasValue && caller.ParentID.Value > 0 && callerTypeID == UserTypeCode.SupportUser)
+                rootID = caller.ParentID.Value; // support works on the admin's book
+            if (request.ParentUserID > 0)
+            {
+                if (request.ParentUserID != callerID && visible != null && !visible.Contains(request.ParentUserID))
+                    return (Messages.Common.Message.Unauthorized, null);
+                rootID = request.ParentUserID;
+            }
+            // Admin (and support acting for it): the users whose ParentID is the admin, or who
+            // have no parent at all — that is the admin's direct book.
+            var adminIds = isAdmin && request.ParentUserID <= 0
+                ? allUsers.Where(u => u.UserTypeID == UserTypeCode.Admin).Select(u => u.UserMasterID).ToHashSet()
+                : new HashSet<int>();
+            bool IsDirect(UserMaster u) =>
+                request.ParentUserID <= 0 && isAdmin
+                    ? (!u.ParentID.HasValue || u.ParentID.Value <= 0 || adminIds.Contains(u.ParentID.Value)) && !adminIds.Contains(u.UserMasterID)
+                    : u.ParentID == rootID;
+            // A search reaches the whole visible network, so a user can still be found by name.
+            bool wholeNetwork = request.WholeNetwork && isAdmin;
+            bool searching = !string.IsNullOrWhiteSpace(request.SearchText) || request.UserID > 0 || wholeNetwork;
+
             // Did the caller ask for somebody in particular? If so, show them even at zero/zero.
-            bool filtering = request.UserID > 0 || !string.IsNullOrWhiteSpace(request.SearchText);
+            bool filtering = request.UserID > 0 || !string.IsNullOrWhiteSpace(request.SearchText) || request.ShowAll || wholeNetwork;
 
             var masters = await _repository.GetAll();
             var usersById = allUsers.ToDictionary(u => u.UserMasterID);
+            var childCount = allUsers.Where(u => u.ParentID.HasValue && !u.IsDeleted)
+                .GroupBy(u => u.ParentID!.Value).ToDictionary(g => g.Key, g => g.Count());
+            var masterByUser = masters.GroupBy(m => m.UserID).ToDictionary(g => g.Key, g => g.First());
+            bool selectedOnly = await _outstanding.IsSelectedUsersOnly();
+            decimal defaultLimit = await _outstanding.GetDefaultCreditLimit();
+
+            // Every direct user is listed even without an outstanding row yet (they appear at
+            // zero), so the admin can switch access on for somebody who has never had credit.
+            var candidates = allUsers
+                .Where(u => !u.IsDeleted && u.UserMasterID != callerID)
+                // System roles hold no wallet and never take funds on credit.
+                .Where(u => u.UserTypeID != UserTypeCode.Admin && u.UserTypeID != UserTypeCode.SupportUser
+                            && u.UserTypeID != UserTypeCode.Accountant)
+                .Where(u => visible == null || visible.Contains(u.UserMasterID))
+                .Where(u => searching || IsDirect(u))
+                .ToList();
 
             var rows = new List<OutstandingViewModel>();
-            foreach (var m in masters)
+            foreach (var user in candidates)
             {
-                if (visible != null && !visible.Contains(m.UserID)) continue;
-                if (!usersById.TryGetValue(m.UserID, out var user)) continue;
+                var m = masterByUser.TryGetValue(user.UserMasterID, out var found)
+                    ? found
+                    : new CashCollectionMaster { UserID = user.UserMasterID };
 
                 // Zero balances are not interesting here and would bury the ones that are, but a
                 // user with a credit LIMIT and no balance is — that is someone who may take funds
@@ -319,13 +349,17 @@ namespace FintechApp.Services
                 // hiding them made that a dead end: the list came back empty and there was nothing
                 // to click. So they are hidden only until somebody searches or names a user, at
                 // which point finding them is the whole point.
-                if (!filtering && m.Outstanding == 0 && m.MaxOutstanding <= 0) continue;
+                decimal limit = m.HasExplicitLimit ? m.MaxOutstanding : (defaultLimit > 0 ? defaultLimit : m.MaxOutstanding);
+                bool hasAccess = !selectedOnly || m.IsCashCollectionEnabled;
+                if (!filtering && m.Outstanding == 0 && !(selectedOnly ? m.IsCashCollectionEnabled : m.MaxOutstanding > 0)) continue;
 
                 var parent = user.ParentID.HasValue && usersById.TryGetValue(user.ParentID.Value, out var p) ? p : null;
-                decimal available = m.MaxOutstanding - m.Outstanding;
+                decimal available = (hasAccess ? limit : 0m) - m.Outstanding;
 
                 rows.Add(new OutstandingViewModel
                 {
+                    IsCashCollectionEnabled = hasAccess,
+                    DirectDownlineCount = childCount.TryGetValue(user.UserMasterID, out int kids) ? kids : 0,
                     UserID = m.UserID,
                     UserName = $"{user.FirmName} ({user.MobileNumber})",
                     FirmName = user.FirmName ?? string.Empty,
@@ -333,9 +367,9 @@ namespace FintechApp.Services
                     MobileNumber = user.MobileNumber ?? string.Empty,
                     UserType = user.UserType?.UserType ?? string.Empty,
                     ParentID = parent?.UserMasterID ?? 0,
-                    ParentName = parent?.FirmName ?? string.Empty,
+                    ParentName = PartyName.Of(parent),
                     Outstanding = m.Outstanding,
-                    MaxOutstanding = m.MaxOutstanding,
+                    MaxOutstanding = hasAccess ? limit : 0m,
                     AvailableCredit = available < 0 ? 0m : available,
                     LastMovementDate = m.UpdatedateTime == default ? null : m.UpdatedateTime,
                 });
@@ -548,7 +582,7 @@ namespace FintechApp.Services
             var usersById = allUsers.ToDictionary(u => u.UserMasterID);
             var wallets = await _walletMasterRepo.SelectAll();
 
-            string NameOf(int id) => usersById.TryGetValue(id, out var u) ? (u.FirmName ?? string.Empty) : string.Empty;
+            string NameOf(int id) => usersById.TryGetValue(id, out var u) ? PartyName.Of(u) : string.Empty;
 
             var mapped = rows.Select(r =>
             {

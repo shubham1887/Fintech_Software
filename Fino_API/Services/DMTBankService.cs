@@ -52,6 +52,7 @@ namespace FintechApp.Services
                 DefaultIFSC = request.DefaultIFSC,
                 IsActive = request.IsActive,
                 IsIMPS = request.IsIMPS,
+                IsNEFT = request.IsNEFT,
                 DateTime = DateTime.UtcNow,
                 UpdatedateTime = DateTime.UtcNow
             };
@@ -69,6 +70,7 @@ namespace FintechApp.Services
             entity.DefaultIFSC = request.DefaultIFSC;
             entity.IsActive = request.IsActive;
             entity.IsIMPS = request.IsIMPS;
+            entity.IsNEFT = request.IsNEFT;
             entity.UpdatedateTime = DateTime.UtcNow;
 
             int result = await _repository.Update(entity);
@@ -91,6 +93,7 @@ namespace FintechApp.Services
             DefaultIFSC = e.DefaultIFSC,
             IsActive = e.IsActive,
             IsIMPS = e.IsIMPS,
+            IsNEFT = e.IsNEFT,
             DateTime = e.DateTime
         };
     }

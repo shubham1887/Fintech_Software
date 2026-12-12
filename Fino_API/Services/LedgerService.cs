@@ -5,6 +5,7 @@ using FintechApp.Interfaces.Services;
 using FintechApp.Requests.Ledger;
 using FintechApp.Responses.Ledger;
 using FintechApp.StaticModels;
+using Microsoft.EntityFrameworkCore;
 
 namespace FintechApp.Services
 {
@@ -24,6 +25,24 @@ namespace FintechApp.Services
         private readonly Logger _logger;
 
         private const string DOCType_CashCollection = "CASH_COLLECTION";
+        // Text columns are case-insensitive; criteria that were an exact C# == stay exact.
+        private const string CaseSensitive = "SQL_Latin1_General_CP1_CS_AS";
+
+        /// <summary>A range's successful transactions of one service, summed in SQL, for the ledger header.</summary>
+        private sealed class HeaderTxnTotals
+        {
+            public int ServiceID { get; set; }
+            public decimal Amount { get; set; }
+            public decimal DebitAmount { get; set; }
+            public decimal AdminCommission { get; set; }
+            public decimal Charge { get; set; }
+            public decimal SuperDistributerCommission { get; set; }
+            public decimal SuperDistributerTDS { get; set; }
+            public decimal DistributerCommission { get; set; }
+            public decimal DistributerTDS { get; set; }
+            public decimal RetailerCommission { get; set; }
+            public decimal RetailerTDS { get; set; }
+        }
         private const string DOCType_Recharge = "Recharge";
         private const string DOCType_FundTransfer = "FundTransfer";
         private const string DOCType_FundReceive = "FundReceive";
@@ -99,14 +118,13 @@ namespace FintechApp.Services
                 DateTime dateStart = fromDate.Date;
                 DateTime dateEnd = toDate.Date.AddDays(1);
 
-                // Load everything in parallel
                 // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-                var allDetails = await _txnDetailsRepo.GetAll();
+                // The ledger rows are filtered, counted and paged IN SQL; transactions and fund rows
+                // are then read only for the rows on the page. This used to load the WHOLE ledger
+                // table, the whole fund table and every transaction of the range on every request.
                 var allUsers = await _userRepo.GetAllUsers();
                 var allWallets = await _walletRepo.Select();
                 var allServices = await _serviceRepo.GetAllServices();
-                var allFunds = await _fundRepo.GetAllFundTransactions();
-                var allTxnMasters = await _txnMasterRepo.GetAll(0, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
 
                 // Determine login user type
                 var loginUser = allUsers.FirstOrDefault(u => u.UserMasterID == loginUserID);
@@ -116,16 +134,25 @@ namespace FintechApp.Services
                 if (loginUserTypeID == UserTypeID_Retailer || loginUserTypeID == UserTypeID_APIUser)
                     request.UserID = loginUserID;
 
+                // The transactions a ledger row may be enriched from: those of the range (the range's
+                // end is inclusive here, as GetAll had it).
+                var rangeTxns = _txnMasterRepo.Query(0, string.Empty, dateStart, dateEnd);
+
                 // Filter TransactionDetails
-                var filtered = allDetails
+                var filtered = _txnDetailsRepo.Queryable()
                     .Where(t => t.DateTime >= dateStart && t.DateTime < dateEnd)
-                    .Where(t => t.DOCType != DOCType_CashCollection)
-                    .Where(t => request.WalletID == 0 || t.WalletID == request.WalletID);
+                    .Where(t => t.DOCType != DOCType_CashCollection);
+                if (request.WalletID != 0)
+                    filtered = filtered.Where(t => t.WalletID == request.WalletID);
 
                 // Criteria-based filter
                 if (request.Criteria.Equals("ConsumerNumber", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(request.CriteriaText))
-                    filtered = filtered.Where(t => t.ConsumerNumber == request.CriteriaText);
+                {
+                    // Exact match, case included, as the in-memory == was.
+                    string consumer = request.CriteriaText;
+                    filtered = filtered.Where(t => EF.Functions.Collate(t.ConsumerNumber, CaseSensitive) == consumer);
+                }
                 else if (request.Criteria.Equals("ReferenceID", StringComparison.OrdinalIgnoreCase) &&
                          int.TryParse(request.CriteriaText, out int refIdFilter))
                     filtered = filtered.Where(t => t.ReferenceID == refIdFilter);
@@ -134,15 +161,41 @@ namespace FintechApp.Services
                 if (request.UserID > 0)
                     filtered = filtered.Where(t => t.UserID == request.UserID);
 
+                // TransactionID criteria: a row shows a TransactionID only when it is a Recharge row
+                // whose transaction (in the range) carries that ReferenceNo - so filter on exactly
+                // that, in SQL, before the count (it used to be applied after joining every row).
+                if (request.Criteria.Equals("TransactionID", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(request.CriteriaText))
+                {
+                    string txnRef = request.CriteriaText;
+                    var matchingIds = rangeTxns.Where(m => EF.Functions.Collate(m.ReferenceNo, CaseSensitive) == txnRef).Select(m => m.TransactionMasterID);
+                    filtered = filtered.Where(t => t.DOCType == DOCType_Recharge && matchingIds.Contains(t.ReferenceID));
+                }
+
+                response.Count = await filtered.CountAsync();
+
+                bool isDownload = request.IsExcelDownload || request.IsPDFDownload;
+                var ordered = filtered.OrderByDescending(t => t.TransactionDetailID);
+                var pageRows = (!isDownload && request.TakeCount > 0)
+                    ? await ordered.Skip(request.SkipCount).Take(request.TakeCount).ToListAsync()
+                    : await ordered.ToListAsync();
+
+                // Enrichment for the rows on the page only.
+                var rechargeRefs = pageRows.Where(t => t.DOCType == DOCType_Recharge).Select(t => t.ReferenceID).Distinct().ToList();
+                var fundRefs = pageRows.Where(t => t.DOCType == DOCType_FundTransfer || t.DOCType == DOCType_FundReceive || t.DOCType == DOCType_FundReverse)
+                    .Select(t => t.ReferenceID).Distinct().ToList();
+
                 // Build lookup dictionaries for O(1) in-memory joins
                 var userDict = allUsers.ToDictionary(u => u.UserMasterID, u => u);
                 var walletDict = allWallets.ToDictionary(w => w.WalletID, w => w);
                 var serviceDict = allServices.ToDictionary(s => s.ServiceID, s => s);
-                var txnMasterDict = allTxnMasters.ToDictionary(m => m.TransactionMasterID, m => m);
-                var fundDict = allFunds.ToDictionary(f => f.FundTransactionID, f => f);
+                var txnMasterDict = rechargeRefs.Count == 0
+                    ? new Dictionary<int, TransactionMaster>()
+                    : await rangeTxns.Where(m => rechargeRefs.Contains(m.TransactionMasterID)).ToDictionaryAsync(m => m.TransactionMasterID, m => m);
+                var fundDict = (await _fundRepo.GetByIds(fundRefs)).ToDictionary(f => f.FundTransactionID, f => f);
 
                 var report = new List<LedgerResponse>();
-                foreach (var td in filtered.OrderByDescending(t => t.TransactionDetailID))
+                foreach (var td in pageRows)
                 {
                     userDict.TryGetValue(td.UserID, out var user);
                     userDict.TryGetValue(td.AssignedUserID, out var assignedUser);
@@ -206,17 +259,6 @@ namespace FintechApp.Services
                     });
                 }
 
-                // TransactionID criteria — applied after join (needs ReferenceNo from TransactionMaster)
-                if (request.Criteria.Equals("TransactionID", StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrWhiteSpace(request.CriteriaText))
-                    report = report.Where(r => r.TransactionID == request.CriteriaText).ToList();
-
-                response.Count = report.Count;
-
-                bool isDownload = request.IsExcelDownload || request.IsPDFDownload;
-                if (!isDownload && request.TakeCount > 0)
-                    report = report.Skip(request.SkipCount).Take(request.TakeCount).ToList();
-
                 // SearchText filter across key fields
                 if (!string.IsNullOrWhiteSpace(request.SearchText))
                 {
@@ -238,7 +280,29 @@ namespace FintechApp.Services
                 // Header computed only on first page
                 if (request.SkipCount <= 0)
                 {
-                    var header = await ComputeHeader(request, loginUserTypeID, dateStart, toDate.Date, allFunds, allTxnMasters);
+                    // The range's fund rows (TransactionDOC's date within [from, to]) and its
+                    // successful transactions summed per service in SQL - all the header reads.
+                    var rangeFunds = await _fundRepo.GetByDocRange(dateStart, toDate.Date.AddDays(1));
+                    int headerUser = (request.UserID > 0 && loginUserTypeID != UserTypeID_Admin) ? request.UserID : 0;
+                    var successByService = await _txnMasterRepo.Query(headerUser, string.Empty, dateStart, dateEnd)
+                        .Where(t => t.Status == StatusType.Success)
+                        .GroupBy(t => t.ServiceID)
+                        .Select(g => new HeaderTxnTotals
+                        {
+                            ServiceID = g.Key,
+                            Amount = g.Sum(t => t.Amount),
+                            DebitAmount = g.Sum(t => t.DebitAmount),
+                            AdminCommission = g.Sum(t => t.AdminCommission),
+                            Charge = g.Sum(t => t.Charge),
+                            SuperDistributerCommission = g.Sum(t => t.SuperDistributerCommission),
+                            SuperDistributerTDS = g.Sum(t => t.SuperDistributerTDS),
+                            DistributerCommission = g.Sum(t => t.DistributerCommission),
+                            DistributerTDS = g.Sum(t => t.DistributerTDS),
+                            RetailerCommission = g.Sum(t => t.RetailerCommission),
+                            RetailerTDS = g.Sum(t => t.RetailerTDS),
+                        })
+                        .ToListAsync();
+                    var header = await ComputeHeader(request, loginUserTypeID, dateStart, toDate.Date, rangeFunds, successByService);
                     response.Headerlist.Add(header);
                 }
 
@@ -387,22 +451,26 @@ namespace FintechApp.Services
                 DateTime today = DateTime.Now.Date;
 
                 // Company account = the admin's own wallet(s). Shared scoped DbContext → await sequentially.
-                var allDetails = (await _txnDetailsRepo.GetByUserID(userID)).Where(t => !t.IsDeleted).ToList();
+                // Only the company account's ledger rows INSIDE the range (all this report reads of
+                // them), not its whole history - every transaction posts to the admin's wallets.
+                var allDetails = await _txnDetailsRepo.GetForUserInRange(userID, dateStart, dateEnd);
                 var allWallets = await _walletRepo.Select();
                 var balHist = await _balHistoryRepo.GetByUserID(userID);
                 var walletBals = await _userWalletRepo.GetByUserID(userID);
-                var txnMasters = await _txnMasterRepo.GetAll(0, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
                 var virtuals = await _virtualRepo.GetAll();
 
                 var walletNames = allWallets.ToDictionary(w => w.WalletID, w => w.Name);
 
                 // Business volume per wallet (platform-wide): Sale = successful transaction value,
                 // Commission = admin commission earned on those, Purchase = virtual balance loaded.
-                var successTxns = txnMasters.Where(t => t.Status == StatusType.Success).ToList();
-                var saleByWallet = successTxns.GroupBy(t => t.WalletID)
-                    .ToDictionary(g => g.Key, g => g.Sum(t => t.Amount));
-                var commByWallet = successTxns.GroupBy(t => t.WalletID)
-                    .ToDictionary(g => g.Key, g => g.Sum(t => t.AdminCommission));
+                // Summed per wallet in SQL rather than loading every transaction of the range.
+                var byWallet = await _txnMasterRepo.Query(0, string.Empty, dateStart, dateEnd)
+                    .Where(t => t.Status == StatusType.Success)
+                    .GroupBy(t => t.WalletID)
+                    .Select(g => new { WalletID = g.Key, Sale = g.Sum(t => t.Amount), Comm = g.Sum(t => t.AdminCommission) })
+                    .ToListAsync();
+                var saleByWallet = byWallet.ToDictionary(w => w.WalletID, w => w.Sale);
+                var commByWallet = byWallet.ToDictionary(w => w.WalletID, w => w.Comm);
                 var purchaseByWallet = virtuals
                     .Where(v => v.DateTime >= dateStart && v.DateTime < dateEnd)
                     .GroupBy(v => v.WalletID)
@@ -502,7 +570,7 @@ namespace FintechApp.Services
             DateTime dateStart,
             DateTime toDate,
             List<FundTransaction> allFunds,
-            List<TransactionMaster> allTxnMasters)
+            List<HeaderTxnTotals> successTxns)
         {
             var header = new LedgerHeader();
             int targetUserID = request.UserID;
@@ -593,13 +661,9 @@ namespace FintechApp.Services
                             (f.Through == Through_DirectReverse || f.Through == Through_ReverseRequest))
                 .Sum(f => f.Amount);
 
-            // Transaction aggregations from TransactionMaster
-            var userTxns = (targetUserID > 0 && loginUserTypeID != UserTypeID_Admin)
-                ? allTxnMasters.Where(t => t.UserID == targetUserID).ToList()
-                : allTxnMasters;
-
-            var successTxns = userTxns.Where(t => t.Status == StatusType.Success).ToList();
-
+            // Transaction aggregations from TransactionMaster: the caller passes the range's
+            // SUCCESS transactions already summed per service (the target user's own unless the
+            // caller is the admin), so every line below is a sum of sums.
             header.Requested = successTxns.Sum(t => t.Amount);
             header.Debited = successTxns.Sum(t => t.DebitAmount);
             // AEPS/MATM ids resolved by service name/category — never hardcoded (ids vary per deployment).

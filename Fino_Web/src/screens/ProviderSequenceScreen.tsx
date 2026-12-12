@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RotateCcw, Save, Search } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Info, RotateCcw, Save, Search } from 'lucide-react';
 import { getField } from '@/lib/row';
 import { cn } from '@/lib/cn';
 import { useToast } from '@/components/ui/Toast';
@@ -59,7 +59,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
   const [serviceId, setServiceId] = useState('');
   const [criteria, setCriteria] = useState('');
   const [bulkProviderIds, setBulkProviderIds] = useState<number[]>([]);
-  const [bulkCount, setBulkCount] = useState('0');
+  const [bulkCount, setBulkCount] = useState('1');
   const [bulkViewProviderId, setBulkViewProviderId] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [query, setQuery] = useState('');
@@ -153,7 +153,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
         OperatorID: row.operatorId,
         ProviderList: row.providers
           .filter((p) => p.active)
-          .map((p) => ({ ProviderID: p.providerId, ProviderName: p.providerName, Count: p.count })),
+          .map((p) => ({ ProviderID: p.providerId, ProviderName: p.providerName, Count: toPriority(p.count) })),
         ViewProviderID: row.viewProviderId,
         RealProviderID: 0,
       }),
@@ -174,7 +174,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
         setSelected(new Set());
         setCriteria('');
         setBulkProviderIds([]);
-        setBulkCount('0');
+        setBulkCount('1');
         setBulkViewProviderId('');
         refresh();
       } else toast.error(res.message);
@@ -198,7 +198,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
       Criteria: criteria,
       ServiceID: Number(serviceId),
       OperatorID: operatorId,
-      Count: Number(bulkCount) || 0,
+      Count: toPriority(bulkCount),
       ProviderList: bulkProviderIds.map((id) => ({ ProviderID: id, ProviderName: providerName(id) })),
       ViewProviderID: Number(bulkViewProviderId) || 0,
       RealProviderID: 0,
@@ -209,7 +209,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
   const resetBulk = () => {
     setCriteria('');
     setBulkProviderIds([]);
-    setBulkCount('0');
+    setBulkCount('1');
     setBulkViewProviderId('');
     setSelected(new Set());
   };
@@ -303,10 +303,13 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
 
           {criteria === 'AddSequence' && (
             <Input
-              label="Count"
+              label="Priority"
               type="number"
+              min={1}
+              step={1}
               value={bulkCount}
-              onChange={(e) => setBulkCount(e.target.value)}
+              onKeyDown={blockNonDigits}
+              onChange={(e) => setBulkCount(String(toPriority(e.target.value)))}
             />
           )}
 
@@ -339,6 +342,15 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
         )}
       </div>
 
+      <div className="mb-4 flex items-start gap-2.5 rounded-card border border-brand-100 bg-brand-50/50 px-4 py-3 text-xs leading-relaxed text-slate-600">
+        <Info className="mt-0.5 size-4 shrink-0 text-brand-600" />
+        <p>
+          Providers are tried in priority order <b>1 → 2 → 3</b>. The next provider is used only when the
+          current one <b>fails or refunds</b>. A <b>success</b> stops the route. A <b>pending</b> reply stays
+          pending until the status check or callback settles it, and is never sent to a second provider.
+        </p>
+      </div>
+
       {/* Grid */}
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="font-display text-base font-bold text-slate-900">Operator-wise provider priority</h2>
@@ -368,7 +380,7 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
                 </th>
                 <th className="w-10 px-2 py-3">#</th>
                 <th className="w-40 px-4 py-3">Detail</th>
-                <th className="px-4 py-3">Providers (check = in sequence, number = priority weight)</th>
+                <th className="px-4 py-3">Route order (tick to include · priority 1 is tried first)</th>
                 <th className="w-48 px-4 py-3">View API</th>
                 <th className="w-20 px-4 py-3 text-right">Save</th>
               </tr>
@@ -419,76 +431,73 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
                       <p className="font-semibold text-slate-800">{row.operatorName}</p>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                        {row.providers.map((p) => (
-                          <div
-                            key={p.providerId}
-                            className={cn(
-                              'rounded-lg border p-2 transition-colors',
-                              p.active ? 'border-brand-300 bg-brand-50/50' : 'border-slate-200 bg-white',
-                            )}
-                          >
-                            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-                              <input
-                                type="checkbox"
-                                className="size-3.5 accent-brand-600"
-                                checked={p.active}
-                                onChange={() =>
-                                  patchRow(row.operatorId, (r) => ({
-                                    ...r,
-                                    providers: r.providers.map((x) =>
-                                      x.providerId === p.providerId ? { ...x, active: !x.active } : x,
-                                    ),
-                                  }))
-                                }
-                              />
-                              <span className="truncate" title={p.providerName}>
-                                {p.providerName}
-                              </span>
-                            </label>
-                            {/*
-                              Both warnings are CHIPS, not sentences. This cell is one of a dozen
-                              across a wide grid and is only a few characters wide, so a paragraph
-                              here wraps to one letter per line and reads as damage. The chip says
-                              which problem it is; the tooltip says what to do about it.
-                            */}
-                            {p.active && !p.hasRoute && (
-                              <span
-                                className="mt-1 inline-block rounded bg-warning-50 px-1 py-0.5 text-[10px] font-semibold leading-none text-warning-700"
-                                title="Not mapped — this operator is not on the provider's Configuration tab, so nothing routes to it."
-                              >
-                                no route
-                              </span>
-                            )}
-                            {/* A provider whose answer cannot be read is skipped at dispatch, so a
-                                tick here does nothing. Worth flagging loudly: before this was
-                                caught, such a provider at the FRONT of a sequence held every
-                                transaction behind it as pending instead of moving to the next. */}
-                            {p.active && !p.hasResponseRules && (
-                              <span
-                                className="mt-1 inline-block rounded bg-danger-50 px-1 py-0.5 text-[10px] font-semibold leading-none text-danger-700"
-                                title="No response rules — this provider's reply cannot be read, so it is skipped and the next provider in the sequence is used. Add them on the provider's Response Rules tab."
-                              >
-                                no rules
-                              </span>
-                            )}
-                            <input
-                              type="number"
-                              value={p.count}
-                              onChange={(e) =>
-                                patchRow(row.operatorId, (r) => ({
-                                  ...r,
-                                  providers: r.providers.map((x) =>
-                                    x.providerId === p.providerId
-                                      ? { ...x, count: Number(e.target.value) || 0 }
-                                      : x,
-                                  ),
-                                }))
-                              }
-                              className="mt-1.5 h-8 w-full rounded-md border border-slate-200 px-2 text-xs tabular-nums focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-                            />
-                          </div>
-                        ))}
+                      <RouteChain providers={row.providers} />
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {row.providers.map((p) => {
+                          const issue = !p.hasRoute
+                            ? "This operator is not mapped on the provider's Configuration tab, so nothing is sent to it."
+                            : !p.hasResponseRules
+                              ? 'This provider has no Transaction response rules, so it is skipped and the next priority is used.'
+                              : '';
+                          return (
+                            <div
+                              key={p.providerId}
+                              className={cn(
+                                'flex w-[200px] items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors',
+                                p.active ? 'border-brand-300 bg-brand-50/60' : 'border-slate-200 bg-white',
+                              )}
+                            >
+                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                                <input
+                                  type="checkbox"
+                                  className="size-3.5 shrink-0 accent-brand-600"
+                                  checked={p.active}
+                                  onChange={() =>
+                                    patchRow(row.operatorId, (r) => {
+                                      // A newly ticked provider goes to the END of the sequence.
+                                      const next = Math.max(0, ...r.providers.filter((x) => x.active).map((x) => x.count)) + 1;
+                                      return {
+                                        ...r,
+                                        providers: r.providers.map((x) =>
+                                          x.providerId === p.providerId
+                                            ? { ...x, active: !x.active, count: !x.active ? next : x.count }
+                                            : x,
+                                        ),
+                                      };
+                                    })
+                                  }
+                                />
+                                <span className="truncate" title={p.providerName}>{p.providerName}</span>
+                                {p.active && issue && (
+                                  <span title={issue} className="shrink-0">
+                                    <AlertTriangle className="size-3.5 text-warning-600" aria-label={issue} />
+                                  </span>
+                                )}
+                              </label>
+                              {p.active && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  inputMode="numeric"
+                                  aria-label={`Priority for ${p.providerName}`}
+                                  title="Priority (1 is tried first)"
+                                  value={p.count}
+                                  onKeyDown={blockNonDigits}
+                                  onChange={(e) =>
+                                    patchRow(row.operatorId, (r) => ({
+                                      ...r,
+                                      providers: r.providers.map((x) =>
+                                        x.providerId === p.providerId ? { ...x, count: toPriority(e.target.value) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  className="h-7 w-14 shrink-0 rounded-md border border-slate-200 bg-white px-1.5 text-center text-xs font-semibold tabular-nums focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </td>
                     <td className="px-4 py-4">
@@ -530,5 +539,36 @@ export function ProviderSequenceScreen({ def }: CustomScreenProps) {
         )}
       </div>
     </>
+  );
+}
+
+/** Priorities are whole numbers from 1 up; anything else (blank, negative, decimal) becomes 1. */
+function toPriority(v: unknown): number {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
+/** Keeps the minus sign, exponent and decimal point out of a priority box. */
+function blockNonDigits(e: KeyboardEvent<HTMLInputElement>) {
+  if (['-', '+', 'e', 'E', '.', ','].includes(e.key)) e.preventDefault();
+}
+
+/** The operator's route as it will run: "1 Payin -> 2 Pending Provider". */
+function RouteChain({ providers }: { providers: RowState['providers'] }) {
+  const chain = providers.filter((p) => p.active).sort((a, b) => a.count - b.count);
+  if (chain.length === 0)
+    return <p className="text-xs font-medium text-slate-400">No provider selected — this operator will not be routed.</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {chain.map((p, i) => (
+        <span key={p.providerId} className="flex items-center gap-1.5">
+          {i > 0 && <ArrowRight className="size-3 text-slate-400" />}
+          <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
+            <span className="grid size-4 place-items-center rounded-full bg-brand-600 text-[10px] text-white tabular-nums">{i + 1}</span>
+            {p.providerName}
+          </span>
+        </span>
+      ))}
+    </div>
   );
 }

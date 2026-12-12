@@ -5,7 +5,7 @@ import { apiPost } from '@/lib/apiClient';
 import { inr, apiDate } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useCsvDownload } from '@/lib/exportAll';
-import { currentFyRange } from '@/lib/gstDocs';
+import { todayRange } from '@/lib/gstDocs';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
@@ -48,7 +48,7 @@ const money = (v: number) => inr(v);
 
 export function ExchangeRegisterScreen({ def }: CustomScreenProps) {
   const downloadCsv = useCsvDownload();
-  const fy = currentFyRange();
+  const fy = todayRange();
   const [from, setFrom] = useState(fy.from);
   const [to, setTo] = useState(fy.to);
   const [applied, setApplied] = useState({ from, to });

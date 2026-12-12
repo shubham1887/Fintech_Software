@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { subDays, format } from 'date-fns';
+import { format } from 'date-fns';
 import { Check, X, MoreVertical, Ban } from 'lucide-react';
 import { ReportActions, ReportFilterBar } from '@/components/report';
 import { apiPost } from '@/lib/apiClient';
@@ -81,7 +81,7 @@ export function ComplaintsScreen({ def }: CustomScreenProps) {
   const currentUserId = Number(session?.user?.UserID ?? 0);
   const canResolve = canResolveComplaints(userTypeId);
 
-  const [fromDate, setFromDate] = useState(apiDate(subDays(new Date(), 30)));
+  const [fromDate, setFromDate] = useState(apiDate(new Date()));
   const [toDate, setToDate] = useState(apiDate(new Date()));
   const [userId, setUserId] = useState('');
   const [serviceId, setServiceId] = useState('0');
@@ -158,7 +158,7 @@ export function ComplaintsScreen({ def }: CustomScreenProps) {
   ], [services]);
 
   const resetFilters = () => {
-    setFromDate(apiDate(subDays(new Date(), 30)));
+    setFromDate(apiDate(new Date()));
     setToDate(apiDate(new Date()));
     setUserId('');
     setServiceId('0');

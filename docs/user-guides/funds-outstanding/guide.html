@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Funds, Outstanding &amp; Collection — User Guide</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 14mm 12mm; }
+  :root { --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --brand:#2747f5; --mark:#e11d48; --soft:#f8fafc; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Inter, Arial, sans-serif; color: var(--ink); font-size: 11pt; line-height: 1.5; margin: 0; background: #fff; }
+  h1 { font-size: 26pt; margin: 0 0 6px; letter-spacing: -0.5px; }
+  h2 { font-size: 17pt; margin: 0 0 4px; color: var(--brand); }
+  h3 { font-size: 13pt; margin: 14px 0 6px; }
+  p { margin: 4px 0 8px; }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; padding: 0 10mm; }
+  .cover .tag { display:inline-block; background: var(--brand); color:#fff; padding:4px 12px; border-radius:999px; font-weight:600; font-size:10pt; margin-bottom:18px; }
+  .cover .sub { font-size: 13pt; color: var(--muted); }
+  .toc { margin-top: 26px; border:1px solid var(--line); border-radius:12px; padding:14px 18px; background: var(--soft); }
+  .toc b { display:block; margin-top:6px; }
+  .toc span { display:block; padding-left:14px; color: var(--muted); }
+  .part { page-break-before: always; padding-top: 4px; }
+  .part-head { border-left: 6px solid var(--brand); padding: 6px 0 6px 14px; margin-bottom: 14px; }
+  .part-head .who { font-size: 10pt; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); font-weight: 700; }
+  .step { page-break-inside: avoid; margin: 0 0 18px; }
+  .step + .step { page-break-before: always; }
+  .path { display:inline-block; background:#eef2ff; color: var(--brand); border:1px solid #c7d2fe; border-radius:8px; padding:2px 10px; font-weight:700; font-size:10.5pt; }
+  .why { color: var(--muted); }
+  img.shot { width: 100%; border:1px solid var(--line); border-radius:10px; margin: 8px 0 10px; display:block; }
+  ol.marks { list-style: none; padding: 0; margin: 0; }
+  ol.marks li { display: grid; grid-template-columns: 26px 1fr; gap: 8px; margin: 0 0 6px; align-items: start; }
+  ol.marks li .n { width:22px; height:22px; border-radius:50%; background: var(--mark); color:#fff; font-weight:700; font-size:10pt; text-align:center; line-height:22px; margin-top:1px; }
+  .hi { background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:8px 12px; margin:8px 0; font-size:10.5pt; }
+  .hi b { color:#9a3412; }
+  table.q { width:100%; border-collapse: collapse; margin-top: 8px; font-size: 10.5pt; }
+  table.q th, table.q td { border:1px solid var(--line); padding:7px 9px; text-align:left; vertical-align: top; }
+  table.q th { background: var(--soft); }
+  .note { font-size: 9.5pt; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<!-- ======================================================= COVER -->
+<section class="cover">
+  <div><span class="tag">User Guide</span></div>
+  <h1>Funds, Outstanding &amp; Collection</h1>
+  <p class="sub">Step-by-step, with marked screenshots — first for the <b>Retailer</b>, then for the <b>Distributor</b>.</p>
+  <div class="toc">
+    <b>Part A — Retailer</b>
+    <span>A1 · Dashboard at a glance</span>
+    <span>A2 · How much do I owe? (Outstanding + statement)</span>
+    <span>A3 · How much balance have I received? (Fund Report)</span>
+    <span>A4 · How to ask for balance (Raise Fund Request)</span>
+    <b>Part B — Distributor</b>
+    <span>B1 · Dashboard at a glance</span>
+    <span>B2 · Give balance to a retailer (Fund Transfer)</span>
+    <span>B3 · Who owes me how much? (Outstanding)</span>
+    <span>B4 · Record money received (Collection)</span>
+    <span>B5 · One retailer's full statement</span>
+    <span>B6 · What I owe my upline</span>
+    <span>B7 · Outstanding Report — what to collect from the market</span>
+    <span>B8 · Fund Report — how many fund transfers were done</span>
+    <b>Quick answers</b>
+  </div>
+  <p class="note" style="margin-top:22px">Screenshots use demo shops and demo amounts. Your panel shows your own company name and logo; the menus and screens are the same.</p>
+</section>
+
+<!-- ======================================================= PART A: RETAILER -->
+<section class="part">
+  <div class="part-head"><div class="who">Part A</div><h2>Retailer</h2></div>
+
+  <div class="step">
+    <h3>A1 · Dashboard at a glance</h3>
+    <p>After login, the dashboard already shows the two numbers you need most.</p>
+    <img class="shot" src="img/R1-dashboard.png" alt="Retailer dashboard">
+    <ol class="marks">
+      <li><span class="n">1</span><span><b>Outstanding</b> — the amount you still have to pay your distributor (balance taken on credit minus what you have paid). The line under it shows whom you owe.</span></li>
+      <li><span class="n">2</span><span><b>Funds received</b> — balance credited to your wallet on the selected date.</span></li>
+      <li><span class="n">3</span><span><b>Request funds</b> — ask your distributor for balance (see A4).</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>A2 · How much do I owe? — Outstanding &amp; statement</h3>
+    <p><span class="path">Funds → Outstanding</span></p>
+    <img class="shot" src="img/R2-outstanding.png" alt="Retailer outstanding">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Funds → Outstanding</b> from the left menu.</span></li>
+      <li><span class="n">2</span><span><b>Outstanding now</b> — what you owe today.</span></li>
+      <li><span class="n">3</span><span><b>Collected in period</b> — the payments you made to your distributor between the selected dates.</span></li>
+      <li><span class="n">4</span><span>Choose the period: <b>Today · 7 days · This month · All time</b>, or set From / To and press <b>Apply</b>.</span></li>
+      <li><span class="n">5</span><span>Every entry. <b>Credit</b> = balance given to you on credit (your debt goes up). <b>Debit</b> = a payment you made, e.g. "Cash collected" (your debt goes down). <b>Closing</b> = what you owed after that entry.</span></li>
+      <li><span class="n">6</span><span><b>Export CSV</b> — download the statement to Excel.</span></li>
+    </ol>
+    <div class="hi"><b>Matlab:</b> distributor ko kitna dena hai aur kab kitna diya — sab isi ek screen par hai.</div>
+  </div>
+
+  <div class="step">
+    <h3>A3 · How much balance have I received? — Fund Report</h3>
+    <p><span class="path">Reports → Fund Report</span></p>
+    <img class="shot" src="img/R3-fund-report.png" alt="Retailer fund report">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Reports → Fund Report</b>.</span></li>
+      <li><span class="n">2</span><span><b>From date</b> — the report opens on <b>today</b>; change it to see older entries.</span></li>
+      <li><span class="n">3</span><span><b>To date</b>.</span></li>
+      <li><span class="n">4</span><span>Press <b>Search</b>.</span></li>
+      <li><span class="n">5</span><span>Every balance you received: date, from whom, wallet, <b>Mode</b> (Credit = on credit, Bank = already paid), amount and status. The total is shown below the list.</span></li>
+      <li><span class="n">6</span><span><b>Export</b> — download to Excel.</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>A4 · How to ask for balance — Raise Fund Request</h3>
+    <p><span class="path">Funds → Raise Fund Request</span> &nbsp;(or <b>Request funds</b> on the dashboard)</p>
+    <img class="shot" src="img/R4-fund-request.png" alt="Raise fund request">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Funds → Raise Fund Request</b>.</span></li>
+      <li><span class="n">2</span><span><b>Wallet</b> — which wallet the balance should go into.</span></li>
+      <li><span class="n">3</span><span><b>Request to</b> — your distributor.</span></li>
+      <li><span class="n">4</span><span><b>Mode</b> — <b>Bank</b> if you have already paid (then pick the bank in Sub mode); <b>Credit</b> if you will pay later — a credit request is added to your Outstanding.</span></li>
+      <li><span class="n">5</span><span><b>Amount</b>.</span></li>
+      <li><span class="n">6</span><span><b>UTR / Receipt No</b> — the bank reference, if you paid by bank/UPI.</span></li>
+      <li><span class="n">7</span><span><b>Remark</b> — a short note for your distributor.</span></li>
+      <li><span class="n">8</span><span><b>Send request</b>. Your distributor approves it; the result shows in <b>Fund Report</b>.</span></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ======================================================= PART B: DISTRIBUTOR -->
+<section class="part">
+  <div class="part-head"><div class="who">Part B</div><h2>Distributor</h2></div>
+
+  <div class="step">
+    <h3>B1 · Dashboard at a glance</h3>
+    <img class="shot" src="img/D1-dashboard.png" alt="Distributor dashboard">
+    <ol class="marks">
+      <li><span class="n">1</span><span><b>Owed to me</b> — total your retailers still have to pay you, and how many accounts.</span></li>
+      <li><span class="n">2</span><span><b>Funds transferred</b> — balance you sent on the selected date, and how many transfers.</span></li>
+      <li><span class="n">3</span><span><b>I owe</b> — what you owe your own upline (company / super distributor).</span></li>
+      <li><span class="n">4</span><span><b>Outstanding</b> shortcut — opens the screen in B3.</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>B2 · Give balance to a retailer — Fund Transfer</h3>
+    <p><span class="path">Funds → Fund Transfer</span> &nbsp;(or <b>Fund transfer</b> on the dashboard)</p>
+    <img class="shot" src="img/D2-fund-transfer.png" alt="Fund transfer form">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Funds → Fund Transfer</b>.</span></li>
+      <li><span class="n">2</span><span><b>Transfer to user</b> — type the shop name or mobile and pick the retailer.</span></li>
+      <li><span class="n">3</span><span><b>Wallet</b> — which wallet of the retailer to fill.</span></li>
+      <li><span class="n">4</span><span><b>Mode</b> — <b>Credit</b> when the retailer will pay you later (udhaar): the amount is added to their Outstanding. <b>Bank</b> when they have already paid you.</span></li>
+      <li><span class="n">5</span><span><b>Amount</b>.</span></li>
+      <li><span class="n">6</span><span><b>Remark</b>.</span></li>
+      <li><span class="n">7</span><span><b>Transfer</b> — the balance reaches the retailer at once.</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>B3 · Who owes me how much? — Outstanding</h3>
+    <p><span class="path">Funds → Outstanding</span> — the screen you use every day</p>
+    <img class="shot" src="img/D3-outstanding.png" alt="Distributor outstanding">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Funds → Outstanding</b>.</span></li>
+      <li><span class="n">2</span><span><b>Owed to me</b> tab — your retailers.</span></li>
+      <li><span class="n">3</span><span><b>Total outstanding</b> — the full amount to collect from the market. Next to it: accounts owing, over-limit accounts and the age of the money (0–30, 31–60, 61–90, 90+ days).</span></li>
+      <li><span class="n">4</span><span>What each retailer owes you, with their credit limit and how much of it is used.</span></li>
+      <li><span class="n">5</span><span><b>Statement</b> — every credit and payment of that retailer (B5).</span></li>
+      <li><span class="n">6</span><span><b>+ Record a collection</b> — when the retailer pays you (B4).</span></li>
+      <li><span class="n">7</span><span><b>Send a reminder</b> to the retailer.</span></li>
+      <li><span class="n">8</span><span><b>My outstanding</b> tab — what you owe your upline (B6).</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>B4 · Record money received — Collection</h3>
+    <p>Click <b>+</b> on the retailer's row (B3, mark 6), or <b>Record collection</b> on their statement.</p>
+    <img class="shot" src="img/D4-collect.png" alt="Record a collection" style="width:62%;margin-left:auto;margin-right:auto">
+    <ol class="marks">
+      <li><span class="n">1</span><span><b>Amount</b> received. The box above shows what they owe now and what they will owe after this payment.</span></li>
+      <li><span class="n">2</span><span><b>Received by</b> — how the money came (Bank / Others…).</span></li>
+      <li><span class="n">3</span><span><b>Sub Mode</b> — which bank account / QR it came into.</span></li>
+      <li><span class="n">4</span><span><b>Remark</b> (and UTR if it came through a bank).</span></li>
+      <li><span class="n">5</span><span><b>Record collection</b> — the retailer's outstanding goes down at once and the entry appears on both statements.</span></li>
+    </ol>
+    <div class="hi"><b>Note:</b> a collection only reduces the debt; it does not add or remove wallet balance.</div>
+  </div>
+
+  <div class="step">
+    <h3>B5 · One retailer's full statement — the collection report</h3>
+    <p>Click <b>Statement</b> (B3, mark 5) or the <b>Statement</b> link in the Outstanding Report.</p>
+    <img class="shot" src="img/D5-statement.png" alt="Retailer statement">
+    <ol class="marks">
+      <li><span class="n">1</span><span><b>Outstanding now</b> for this retailer.</span></li>
+      <li><span class="n">2</span><span><b>Collected in period</b> — how much this retailer paid you between the selected dates.</span></li>
+      <li><span class="n">3</span><span>Pick the period — Today / 7 days / This month / All time.</span></li>
+      <li><span class="n">4</span><span>Each entry: <b>Credit</b> = balance given on credit, <b>Debit</b> = money collected ("Cash collected"), <b>Closing</b> = balance after it.</span></li>
+      <li><span class="n">5</span><span><b>Export CSV</b> — download to Excel.</span></li>
+      <li><span class="n">6</span><span><b>Record collection</b> from here too.</span></li>
+    </ol>
+    <div class="hi"><b>Note:</b> collections are listed per retailer, on that retailer's statement. There is no single list yet of every collection from all retailers together.</div>
+  </div>
+
+  <div class="step">
+    <h3>B6 · What I owe my upline</h3>
+    <p><span class="path">Funds → Outstanding → My outstanding</span></p>
+    <img class="shot" src="img/D6-my-outstanding.png" alt="My outstanding">
+    <ol class="marks">
+      <li><span class="n">1</span><span><b>My outstanding</b> tab — what you owe, your credit limit, what is still available, and every entry behind it, with the same date filters and Export CSV.</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>B7 · Outstanding Report — what to collect from the market</h3>
+    <p><span class="path">Reports → Outstanding Report</span> — for reading and Excel; collections are recorded on the Outstanding screen (B3/B4)</p>
+    <img class="shot" src="img/D7-outstanding-report.png" alt="Outstanding report">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Reports → Outstanding Report</b>.</span></li>
+      <li><span class="n">2</span><span><b>My outstanding</b> — what you owe your upline, your limit and what is available.</span></li>
+      <li><span class="n">3</span><span><b>Credit out</b> — total your retailers owe you; accounts owing; over limit; and how old the money is (0–30 / 31–60 / 61–90 / over 90 days).</span></li>
+      <li><span class="n">4</span><span>One row per retailer: outstanding, limit, available, ageing, <b>oldest</b> unpaid date and <b>last paid</b> date, and a <b>Statement</b> link. Use Search, Age and "Over limit only" above it to filter.</span></li>
+      <li><span class="n">5</span><span><b>Export</b> — the whole list to Excel.</span></li>
+    </ol>
+  </div>
+
+  <div class="step">
+    <h3>B8 · Fund Report — how many fund transfers were done</h3>
+    <p><span class="path">Reports → Fund Report</span></p>
+    <img class="shot" src="img/D8-fund-report.png" alt="Distributor fund report">
+    <ol class="marks">
+      <li><span class="n">1</span><span>Open <b>Reports → Fund Report</b>.</span></li>
+      <li><span class="n">2</span><span><b>From date</b> — it opens on <b>today</b>; change it for any other period.</span></li>
+      <li><span class="n">3</span><span><b>To date</b>.</span></li>
+      <li><span class="n">4</span><span><b>Entity / user</b> — pick one retailer to see only their transfers (leave empty for all).</span></li>
+      <li><span class="n">5</span><span>Press <b>Search</b>. The tiles above the list show the total amount and <b>how many</b> transfers succeeded, failed or are pending.</span></li>
+      <li><span class="n">6</span><span>Every transfer: date, from, to, wallet, mode (Credit / Bank), amount, status, UTR.</span></li>
+      <li><span class="n">7</span><span><b>Export</b> — download to Excel.</span></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ======================================================= QUICK ANSWERS -->
+<section class="part">
+  <div class="part-head"><div class="who">Summary</div><h2>Quick answers</h2></div>
+  <table class="q">
+    <tr><th style="width:42%">Question</th><th style="width:29%">Retailer</th><th>Distributor</th></tr>
+    <tr><td>How much do I owe?</td><td>Dashboard → Outstanding, or Funds → Outstanding</td><td>Dashboard → I owe, or Funds → Outstanding → My outstanding</td></tr>
+    <tr><td>How much do I have to collect from the market?</td><td>—</td><td>Funds → Outstanding (Owed to me), or Reports → Outstanding Report</td></tr>
+    <tr><td>Which money is oldest / overdue?</td><td>—</td><td>Reports → Outstanding Report (ageing columns, Oldest, Last paid)</td></tr>
+    <tr><td>Record money received from a retailer</td><td>—</td><td>Funds → Outstanding → <b>+</b> on the row</td></tr>
+    <tr><td>Collection report — what was paid / collected</td><td>Funds → Outstanding → statement (Debit column, Collected in period)</td><td>Funds → Outstanding → Statement of the retailer</td></tr>
+    <tr><td>How many fund transfers were done / balance received</td><td>Reports → Fund Report (received)</td><td>Reports → Fund Report (sent), filter by date and user</td></tr>
+    <tr><td>Give balance</td><td>—</td><td>Funds → Fund Transfer (Mode Credit = udhaar)</td></tr>
+    <tr><td>Ask for balance</td><td>Funds → Raise Fund Request</td><td>Funds → Raise Fund Request</td></tr>
+    <tr><td>Download to Excel</td><td colspan="2">Every report and statement has <b>Export</b> / <b>Export CSV</b> at the top right.</td></tr>
+  </table>
+  <p class="note" style="margin-top:14px">Reports open on today's date. If a report looks empty, change the From / To dates first.</p>
+</section>
+
+</body>
+</html>

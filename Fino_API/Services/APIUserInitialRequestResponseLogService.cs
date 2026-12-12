@@ -96,8 +96,10 @@ namespace FintechApp.Services
         {
             APIUserInitialRequestResponseLogID = e.APIUserInitialRequestResponseLogID,
             UserID = e.UserID,
-            Request = e.Request,
-            Response = e.Response,
+            // Secrets (tokens, keys, PINs, OTPs) and identity numbers are masked on the way out: this
+            // log is read by the API user as well as by support.
+            Request = FintechApp.Security.ProviderLogMasking.ForDisplay(e.Request),
+            Response = FintechApp.Security.ProviderLogMasking.ForDisplay(e.Response),
             TransactionMasterID = e.TransactionMasterID,
             APIUserRequestID = e.APIUserRequestID,
             ConsumerNumber = e.ConsumerNumber,

@@ -75,34 +75,21 @@ namespace FintechApp.Controllers
             string fail = keyDataModel.IsValidModalState();
             if (!fail.EqualsIgnoreCase(StatusType.Ok)) return ResponseProcess.GetFailResponse(fail);
 
+            // Every user's GST and commission for the month: admin / support only. It had no check,
+            // so any signed-in user (a retailer included) could read the whole network's figures.
+            // UserTypeID is safe to trust here: JwtAuthorization rejects KeyData that does not
+            // match the signed token.
+            if (keyDataModel.UserTypeID != UserTypeCode.Admin && keyDataModel.UserTypeID != UserTypeCode.SupportUser)
+                return ResponseProcess.GetFailResponse(Messages.Common.Message.NoPermission);
+
             if (req.Month < 1 || req.Month > 12 || req.Year < 2000)
                 return ResponseProcess.GetFailResponse("Invalid month or year.");
 
-            var fromDate = new DateTime(req.Year, req.Month, 1);
-            var toDate = new DateTime(req.Year, req.Month, DateTime.DaysInMonth(req.Year, req.Month));
+            // Whole month, summed in SQL (see GstAdminByUser: it used to drop the last day and stop at
+            // 10,000 transactions).
+            var grouped = await _transactionService.GstAdminByUser(req.UserID, req.Year, req.Month);
 
-            var txns = await _transactionService.GetAll(new GetTransactionRequest
-            {
-                UserID = req.UserID,
-                Status = "SUCCESS",
-                FromDate = fromDate,
-                ToDate = toDate,
-                PageNumber = 1,
-                PageSize = 10000
-            });
-
-            if (txns == null || txns.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.DataNotFound);
-
-            var grouped = txns.GroupBy(t => t.UserID).Select(g => new
-            {
-                UserID = g.Key,
-                DistributerUserID = g.First().DistributerUserID,
-                SuperDistributerUserID = g.First().SuperDistributerUserID,
-                SuccessCount = g.Count(),
-                SuccessAmt = g.Sum(t => t.Amount),
-                GST = g.Sum(t => t.AdminGST + t.RetailerGST + t.DistributerGST + t.SuperDistributerGST),
-                Commission = g.Sum(t => t.RetailerCommission + t.DistributerCommission + t.SuperDistributerCommission + t.AdminCommission)
-            }).ToList();
+            if (grouped.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.DataNotFound);
 
             var result = new
             {

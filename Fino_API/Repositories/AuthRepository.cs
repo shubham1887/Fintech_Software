@@ -69,7 +69,9 @@ namespace FintechApp.Repositories
             var log = new WrongPasswordLog
             {
                 UserID = userId,
-                WrongPassword = wrongPassword, // Production mein hash karo!
+                // Never the password itself: a wrong guess is usually one character from the right
+                // one. That an attempt was made, and its length, is all the report needs.
+                WrongPassword = FintechApp.Security.SensitiveDataMasker.MaskPassword(wrongPassword),
                 IPAddress = ipAddress,
                 MobileNumber = mobileNumber,
                 LogAction = "LOGIN_FAILED",

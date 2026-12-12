@@ -117,6 +117,10 @@ namespace FintechApp.Requests.BankConfig
         /// <summary>Clear a duplicate flag the rules raised, when it has been looked at and is fine.</summary>
         public bool ClearDuplicateFlag { get; set; }
 
+        /// <summary>What the person wants remembered about this line. Null leaves an earlier
+        /// note alone; an empty string clears it.</summary>
+        public string? Note { get; set; }
+
         public int ChangedByUserID { get; set; }
     }
 }

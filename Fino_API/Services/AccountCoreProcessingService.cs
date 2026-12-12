@@ -303,6 +303,43 @@ namespace FintechApp.Services
             }
         }
 
+        /// <summary>
+        /// Undo step 10 (the admin's provider income) and nothing else, for a transaction that
+        /// stays PENDING but is moving to another provider. The provider that declined pays no
+        /// commission; the next one's is credited by <see cref="CreditAdminOutcome"/> once it
+        /// accepts. Mirrors CreditAdminOutcome exactly, and reverses only a leg that is in the
+        /// ledger. The reversal carries its own description so a later refund — which reverses
+        /// the NEW provider's income under the standard description — is not mistaken for a
+        /// reversal that already happened.
+        /// </summary>
+        public async Task ReverseAdminOutcomeForReroute(int transactionMasterID)
+        {
+            var txn = await _txnRepo.GetByID(transactionMasterID);
+            if (txn == null) return;
+
+            var admin = await FindAdminAncestor(txn.UserID);
+            var posted = await PostedLegs(transactionMasterID);
+
+            if (admin != null)
+            {
+                if (await _serviceKinds.IsRechargeService(txn.ServiceID))
+                {
+                    if (txn.ProviderCommission > 0.00001m)
+                        await ReverseSingleLeg(admin.UserMasterID, txn, txn.ProviderCommission, posted,
+                            ChainLegDescriptions.ProviderCommissionIncome(txn.TransactionMasterID),
+                            $"Provider commission reversal (re-routed to next provider), txn #{txn.TransactionMasterID}", credit: false);
+                }
+                else if (txn.AdminCommission > 0.00001m)
+                {
+                    await ReverseSingleLeg(admin.UserMasterID, txn, txn.AdminCommission, posted,
+                        ChainLegDescriptions.LegacyAdminCommission(txn.TransactionMasterID, txn.ConsumerNumber),
+                        $"Admin commission reversal (re-routed to next provider), txn #{txn.TransactionMasterID}", credit: false);
+                }
+            }
+
+            await _txnRepo.UpdateCommissionOutcome(transactionMasterID, 0m, 0m);
+        }
+
         // ── Refund / reversal ─────────────────────────────────────────────
         public async Task<string> RefundTransaction(int transactionMasterID, string message, string docType)
         {

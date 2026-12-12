@@ -1,14 +1,11 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowLeftRight, ChevronDown, LogOut, Menu, RefreshCw, Settings, ShieldCheck, UserRound } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { useSubscriptionStatus } from '@/features/subscription/useSubscriptionStatus';
-import { cn } from '@/lib/cn';
-import { useLiveSummary } from '@/features/live/useLiveSummary';
 import { useUISettings } from '@/theme/UISettingsProvider';
-import { roleLabel, UserTypeCode } from '@/lib/roles';
+import { accountName, roleLabel, UserTypeCode } from '@/lib/roles';
 import { GlobalSearch } from './GlobalSearch';
 import { NotificationsBell } from './NotificationsBell';
 import { TopNav } from './TopNav';
@@ -65,51 +62,6 @@ function SubscriptionCounter() {
   );
 }
 
-/**
- * Refresh everything on screen, from the header.
- *
- * On a phone the app refreshes by pulling the page down; on a desktop there is no such gesture, so
- * an operator who had just taken a payment at the counter had no way to make the panel show it
- * other than reloading the browser — which drops them back to the dashboard and re-downloads the
- * whole app. This does what the reload did and nothing more: it re-reads the live balances and
- * re-runs the queries the OPEN screen is actually using (its report, its list, its dashboard), so
- * the page they are standing on updates in place.
- */
-function RefreshButton({ tone }: { tone: string }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const { refresh } = useLiveSummary();
-  const [busy, setBusy] = useState(false);
-
-  const onRefresh = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      refresh();                                   // balances + work-queue counts
-      await qc.refetchQueries({ type: 'active' }); // whatever this screen is showing
-      toast.success('Updated.');
-    } catch {
-      toast.error('Could not refresh. Check your connection and try again.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={onRefresh}
-      disabled={busy}
-      title="Refresh this page"
-      aria-label="Refresh this page"
-      aria-busy={busy}
-      className={`hidden size-9 place-items-center rounded-lg transition-colors hover:bg-black/10 disabled:opacity-60 sm:grid ${tone}`}
-    >
-      <RefreshCw className={cn('size-[1.15rem]', busy && 'animate-spin')} />
-    </button>
-  );
-}
-
 export function Topbar({ onMenuClick }: { onMenuClick: () => void }) {
   const { user, signOut, profiles, switchProfile } = useAuth();
   const toast = useToast();
@@ -137,7 +89,7 @@ export function Topbar({ onMenuClick }: { onMenuClick: () => void }) {
     }
   };
 
-  const displayName = user?.PersonName?.trim() || user?.FirmName?.trim() || 'User';
+  const displayName = accountName(user);
   const initials = displayName.slice(0, 1).toUpperCase();
   const role = roleLabel(user?.UserTypeID ?? 0, user?.UserType ?? '');
   const horizontal = orientation === 'horizontal';
@@ -152,7 +104,8 @@ export function Topbar({ onMenuClick }: { onMenuClick: () => void }) {
   return (
     <header
       className={horizontal
-        ? 'sticky top-0 z-30 flex h-[4.75rem] items-center gap-2 px-4 shadow-sm sm:px-6'
+        // min-h, not h: a long role menu wraps the TopNav onto a second row rather than scrolling.
+        ? 'sticky top-0 z-30 flex min-h-[4.75rem] items-center gap-2 px-4 shadow-sm sm:px-6'
         : 'sticky top-0 z-30 flex h-[4.75rem] items-center gap-2 border-b border-slate-200 bg-white/85 px-4 backdrop-blur sm:px-6'}
       style={horizontal ? { backgroundColor: 'var(--ui-appbar)', color: 'var(--ui-fore)' } : undefined}
     >
@@ -170,8 +123,6 @@ export function Topbar({ onMenuClick }: { onMenuClick: () => void }) {
       )}
 
       {horizontal ? <TopNav /> : <><GlobalSearch /><div className="flex-1" /></>}
-
-      <RefreshButton tone={foreCls} />
 
       <SubscriptionCounter />
 

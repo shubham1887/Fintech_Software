@@ -33,6 +33,9 @@ namespace FintechApp.Responses.LoginHistory
         public string Longitude { get; set; } = string.Empty;
 
         public string SimCardDetails { get; set; } = string.Empty;
+        /// <summary>The browser or app that signed in, and the device id it sent. Blank on rows written before script 85.</summary>
+        public string UserAgent { get; set; } = string.Empty;
+        public string DeviceID { get; set; } = string.Empty;
         public DateTime DateTime { get; set; }
         public DateTime UpdatedateTime { get; set; }
     }

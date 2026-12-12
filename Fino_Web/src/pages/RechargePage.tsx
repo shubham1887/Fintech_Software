@@ -24,6 +24,7 @@ import { cn } from '@/lib/cn';
 import { useIsMobileApp } from '@/lib/native';
 import { txnWhen } from '@/lib/txn';
 import { inr } from '@/lib/format';
+import { isRechargeFlowService } from '@/lib/serviceTiles';
 import { useToast } from '@/components/ui/Toast';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
@@ -95,6 +96,20 @@ function OperatorAvatar({ name, image, className }: { name: string; image?: stri
 }
 
 /**
+ * The one field box on this form. Matches components/ui/Input exactly (height, radius, padding,
+ * border, focus ring), so the operator picker, the native selects and the text inputs line up at
+ * one size instead of three.
+ */
+/** How many rows "Recent recharges" shows. */
+const RECENT_COUNT = 10;
+
+const FIELD_BOX = cn(
+  'h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-[15px] text-slate-800 shadow-sm',
+  'md:h-10 md:rounded-lg md:px-3 md:text-sm',
+  'transition-colors focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30',
+);
+
+/**
  * Recharge — service-wise flow like the legacy portal: pick a service tab, pick the operator
  * from a dropdown (with its logo + limits), number with live digit count, PLAN / OFFER lookups,
  * and the recent recharges alongside.
@@ -140,7 +155,9 @@ export default function RechargePage() {
   } | null>(null);
 
   const operatorsQ = useQuery({ queryKey: ['recharge', 'operators'], queryFn: fetchOperators, staleTime: 60_000 });
-  const recentQ = useQuery({ queryKey: ['recharge', 'recent'], queryFn: () => fetchRecentRecharges(10) });
+  // Fetches a wider window than it shows: the list is filtered to recharge services client-side,
+  // and a busy money-transfer counter would otherwise leave it nearly empty.
+  const recentQ = useQuery({ queryKey: ['recharge', 'recent'], queryFn: () => fetchRecentRecharges(RECENT_COUNT * 5) });
   const catalogQ = useQuery({ queryKey: ['service-catalog'], queryFn: fetchCatalog, staleTime: 300_000 });
   // Provider circle codes (static reference data — fetched once per session).
   const circlesQ = useQuery({ queryKey: ['plan-circles'], queryFn: fetchPlanCircles, staleTime: Infinity });
@@ -157,12 +174,18 @@ export default function RechargePage() {
     const withOps = new Map<number, string>();
     for (const o of activeOperators) if (o.serviceId > 0 && o.serviceName) withOps.set(o.serviceId, o.serviceName);
     if (catalogServices.length === 0) {
-      return [...withOps.entries()].map(([id, name]) => ({ id, name, icon: '' })).sort((a, b) => a.id - b.id);
+      return [...withOps.entries()]
+        .filter(([, name]) => isRechargeFlowService(name))
+        .map(([id, name]) => ({ id, name, icon: '' }))
+        .sort((a, b) => a.id - b.id);
     }
     return catalogServices
       // A locked service keeps its tile on the dashboard so the retailer knows it exists, but it
       // has no usable transaction form here - the API refuses it either way.
       .filter((s) => withOps.has(s.ServiceID) && !s.IsLocked)
+      // Only what this form sells. Money Transfer, AEPS, Payout, PG and the like have their own
+      // screens (Services menu) — as tabs here they opened a form that cannot sell them.
+      .filter((s) => isRechargeFlowService(s.Name, s.ReportKind))
       .map((s) => ({ id: s.ServiceID, name: s.Name, icon: imageUrl(s.ServiceImagePath) }));
   }, [activeOperators, catalogServices]);
 
@@ -314,6 +337,7 @@ export default function RechargePage() {
         param1: billerParams[0],
         param2: billerParams[1],
         param3: billerParams[2],
+        circle,
         // A DTH lookup gives us the subscriber's name for the same field the bill fetch fills.
         customerName: bill?.CustomerName || dthInfo?.name || '',
       }),
@@ -446,7 +470,13 @@ export default function RechargePage() {
   const recentRows = useMemo(() => {
     const opName = new Map(operators.map((o) => [o.id, o.name]));
     const opImage = new Map(operators.map((o) => [o.id, o.image]));
-    return (recentQ.data ?? []).map((r) => ({
+    // TransactionProcessing/Select returns every kind of transaction, so money transfers and
+    // payouts ("IMPS") were listed as recharges. Keep only operators of a service this page sells.
+    const rechargeOps = new Set(operators.filter((o) => isRechargeFlowService(o.serviceName)).map((o) => o.id));
+    return (recentQ.data ?? [])
+      .filter((r) => rechargeOps.has(Number(getField(r, 'OperatorID') ?? 0)))
+      .slice(0, RECENT_COUNT)
+      .map((r) => ({
       id: Number(getField(r, 'TransactionMasterID') ?? 0),
       date: String(getField(r, 'DateTime') ?? ''),
       operatorId: Number(getField(r, 'OperatorID') ?? 0),
@@ -455,7 +485,6 @@ export default function RechargePage() {
       number: String(getField(r, 'ConsumerNumber') ?? ''),
       status: String(getField(r, 'Status') ?? ''),
       amount: Number(getField(r, 'Amount') ?? 0),
-      debit: Number(getField(r, 'DebitAmount') ?? 0),
       clBal: Number(getField(r, 'ClosingBalance') ?? 0),
     }));
   }, [recentQ.data, operators]);
@@ -486,9 +515,9 @@ export default function RechargePage() {
         {operatorsQ.isLoading && <span className="py-1.5 text-sm text-slate-400">Loading services…</span>}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {/* New recharge */}
-        <Card className="xl:col-span-2">
+        <Card className="xl:col-span-1">
           <CardHeader>
             <CardTitle>New recharge</CardTitle>
           </CardHeader>
@@ -504,17 +533,19 @@ export default function RechargePage() {
                   type="button"
                   onClick={() => { setOpOpen((v) => !v); setOpSearch(''); }}
                   className={cn(
-                    'flex w-full items-center gap-3 rounded-lg border bg-white px-3 py-2 text-left text-sm transition-colors',
-                    opOpen ? 'border-brand-400 ring-2 ring-brand-100' : 'border-slate-300 hover:border-slate-400',
+                    // Same box as every other field on the form (Input: h-12 → md:h-10).
+                    'flex h-12 w-full items-center gap-2.5 rounded-xl border bg-white px-3.5 text-left text-[15px] shadow-sm transition-colors',
+                    'md:h-10 md:rounded-lg md:px-3 md:text-sm',
+                    opOpen ? 'border-brand-500 ring-2 ring-brand-500/30' : 'border-slate-300 hover:border-slate-400',
                   )}
                 >
                   {operator ? (
                     <>
-                      <OperatorAvatar name={operator.name} image={operator.image} className="size-8 text-sm" />
-                      <span className="min-w-0 flex-1 truncate py-1 font-semibold text-slate-800">{operator.name}</span>
+                      <OperatorAvatar name={operator.name} image={operator.image} className="size-7 text-[11px] md:size-6 md:text-[10px]" />
+                      <span className="min-w-0 flex-1 truncate font-semibold text-slate-800">{operator.name}</span>
                     </>
                   ) : (
-                    <span className="flex-1 py-2 text-slate-400">
+                    <span className="flex-1 text-slate-400">
                       {operatorsQ.isLoading ? 'Loading operators…' : 'Select operator'}
                     </span>
                   )}
@@ -613,7 +644,7 @@ export default function RechargePage() {
                     <select
                       value={manualCircle}
                       onChange={(e) => setManualCircle(e.target.value)}
-                      className="h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-[15px] text-slate-700 focus:border-brand-400 focus:outline-none md:h-10 md:rounded-lg md:px-3 md:text-sm"
+                      className={FIELD_BOX}
                     >
                       <option value="">Select circle</option>
                       {(circlesQ.data ?? []).map((c) => (
@@ -626,7 +657,7 @@ export default function RechargePage() {
 
               {/* Extra biller parameters (BBPSConfiguration rows 2..4 → Param1..3) */}
               {extraFields.length > 0 && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
                   {extraFields.map((f, i) =>
                     f.type === 'list' && f.options.length > 0 ? (
                       <div key={f.id}>
@@ -636,7 +667,7 @@ export default function RechargePage() {
                         <select
                           value={billerParams[i] ?? ''}
                           onChange={(e) => setBillerParams((p) => p.map((v, j) => (j === i ? e.target.value : v)))}
-                          className="h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-[15px] text-slate-700 focus:border-brand-400 focus:outline-none md:h-10 md:rounded-lg md:px-3 md:text-sm"
+                          className={FIELD_BOX}
                         >
                           <option value="">{f.placeholder || `Select ${f.label}`}</option>
                           {f.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
@@ -709,7 +740,7 @@ export default function RechargePage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
                 <Input
                   label="Amount (₹)"
                   type="number"
@@ -725,7 +756,7 @@ export default function RechargePage() {
                     (the input cell is taller because of its hint line below). */}
                 {isBill ? (
                   <div>
-                    <span aria-hidden="true" className="mb-1.5 block text-sm font-medium">&nbsp;</span>
+                    <span aria-hidden="true" className="mb-1.5 hidden text-sm font-medium 2xl:block">&nbsp;</span>
                     <Button
                       type="button"
                       variant="secondary"
@@ -740,7 +771,7 @@ export default function RechargePage() {
                   </div>
                 ) : isPrepaid || isDth ? (
                   <div>
-                    <span aria-hidden="true" className="mb-1.5 block text-sm font-medium">&nbsp;</span>
+                    <span aria-hidden="true" className="mb-1.5 hidden text-sm font-medium 2xl:block">&nbsp;</span>
                     <div className="flex gap-2">
                       <Button type="button" variant="secondary" className="flex-1" loading={planMut.isPending} disabled={!operator} onClick={() => planMut.mutate()}>
                         <ReceiptText className="size-4" />
@@ -797,7 +828,7 @@ export default function RechargePage() {
         </Card>
 
         {/* Recent recharges */}
-        <Card className="xl:col-span-3">
+        <Card className="xl:col-span-2">
           <CardHeader>
             <CardTitle>Recent recharges</CardTitle>
           </CardHeader>
@@ -830,40 +861,47 @@ export default function RechargePage() {
               )
             ) : (
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm">
+              <table className="w-full border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="px-4 py-2.5">#</th>
-                    <th className="px-4 py-2.5">Date &amp; Time</th>
-                    <th className="px-4 py-2.5">Operator</th>
-                    <th className="px-4 py-2.5">Number</th>
-                    <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5 text-right">Amount</th>
-                    <th className="px-4 py-2.5 text-right">Debit</th>
-                    <th className="px-4 py-2.5 text-right">Cl Bal</th>
+                    <th className="px-3 py-2.5">#</th>
+                    <th className="px-3 py-2.5">Date &amp; Time</th>
+                    <th className="px-3 py-2.5">Operator</th>
+                    <th className="px-3 py-2.5">Number</th>
+                    <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5 text-right">Amount</th>
+                    <th className="px-3 py-2.5 text-right">Cl Bal</th>
                   </tr>
                 </thead>
                 <tbody>
                   {recentQ.isFetching && recentRows.length === 0 ? (
-                    <tr><td colSpan={8} className="px-4 py-8 text-center text-sm text-slate-400">Loading…</td></tr>
+                    <tr><td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-400">Loading…</td></tr>
                   ) : recentRows.length === 0 ? (
-                    <tr><td colSpan={8}><EmptyState title="No recharges yet" description="Your recent recharges will show up here." /></td></tr>
+                    <tr><td colSpan={7}><EmptyState title="No recharges yet" description="Your recent recharges will show up here." /></td></tr>
                   ) : (
                     recentRows.map((r, i) => (
                       <tr key={`${r.id}-${i}`} className="border-b border-slate-100 last:border-0 even:bg-slate-50/40">
-                        <td className="px-4 py-2.5 text-slate-500">{i + 1}</td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-slate-600">{r.date ? new Date(r.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—'}</td>
-                        <td className="px-4 py-2.5">
-                          <span className="flex items-center gap-2 font-medium text-slate-800">
-                            <OperatorAvatar name={r.operator} image={r.image} className="size-6 text-[10px]" />
-                            {r.operator}
+                        <td className="px-3 py-2.5 text-slate-500">{i + 1}</td>
+                        {/* Date over time: seven columns have to fit beside the form without a
+                            sideways scroll that hid Cl Bal. */}
+                        <td className="whitespace-nowrap px-3 py-2 leading-tight">
+                          {r.date ? (
+                            <>
+                              <span className="block text-slate-700">{new Date(r.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' })}</span>
+                              <span className="block text-[11px] text-slate-400">{new Date(r.date).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>
+                            </>
+                          ) : '—'}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="flex max-w-[140px] items-center gap-2 font-medium text-slate-800" title={r.operator}>
+                            <OperatorAvatar name={r.operator} image={r.image} className="size-6 shrink-0 text-[10px]" />
+                            <span className="truncate">{r.operator}</span>
                           </span>
                         </td>
-                        <td className="px-4 py-2.5 text-slate-600 tabular-nums">{r.number}</td>
-                        <td className="px-4 py-2.5"><StatusBadge status={r.status} /></td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{inr(r.amount)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{inr(r.debit)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{inr(r.clBal)}</td>
+                        <td className="px-3 py-2.5 text-slate-600 tabular-nums">{r.number}</td>
+                        <td className="px-3 py-2.5"><StatusBadge status={r.status} /></td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{inr(r.amount)}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{inr(r.clBal)}</td>
                       </tr>
                     ))
                   )}

@@ -38,6 +38,19 @@ namespace FintechApp.Controllers
             catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
         }
 
+        // Pickers for the DMT Range Routing screen: DMT operators and DMT gateways only.
+        [HttpPost("Setup")] public async Task<APIResponse> Setup([FromForm] APIRequest apiRequest)
+        {
+            KeyDataModel? keyDataModel;
+            try { keyDataModel = JsonConvert.DeserializeObject<KeyDataModel>(_encryptDecrypt.Decrypt(apiRequest.KeyData)); }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetFailResponse(Messages.Common.Message.ExceptionOccured); }
+            if (keyDataModel == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
+            string fail = keyDataModel.IsValidModalState();
+            if (!fail.EqualsIgnoreCase(StaticModels.StatusType.Ok)) return ResponseProcess.GetFailResponse(fail);
+            try { var data = await _service.GetSetup(); return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(data))); }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
+        }
+
         [HttpPost("GetByOperatorID")] public async Task<APIResponse> GetByOperatorID([FromForm] APIRequest apiRequest)
         {
             KeyDataModel? keyDataModel; GetRangeWiseSequenceRequest? request;

@@ -25,6 +25,12 @@ namespace FintechApp.Requests.Login
         /// coordinates to an address). Falls back to the coordinates themselves.
         /// </summary>
         public string Location { get; set; } = string.Empty;
+
+        /// <summary>
+        /// A stable id for the device or browser, where the client has one. Recorded with the
+        /// sign-in; the X-Device-Id header is read when this is blank.
+        /// </summary>
+        public string DeviceID { get; set; } = string.Empty;
     }
     public class LoginRequestValidator : AbstractValidator<LoginRequest>
     {

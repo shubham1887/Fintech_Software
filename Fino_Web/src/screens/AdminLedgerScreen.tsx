@@ -41,7 +41,7 @@ interface Filters {
 
 function defaultFilters(): Filters {
   return {
-    fromDate: apiDate(subDays(new Date(), 7)),
+    fromDate: apiDate(new Date()),
     toDate: apiDate(new Date()),
     side: '',
     criteria: '',
@@ -517,11 +517,14 @@ function printLedger(rows: Row[], totals: Totals, net: number, f: Filters, appNa
       <tfoot><tr><td colspan="4">Period total &nbsp;·&nbsp; Net ${money(net)}</td><td class="r">${money(totals.debit)}</td><td class="r">${money(totals.credit)}</td><td class="r">${money(totals.closing)}</td></tr></tfoot>
     </table>
     <p class="muted" style="margin-top:24px">System-generated statement — no signature required.</p>
-    <script>window.onload=function(){window.print()}</script>
     </body></html>`;
 
   const w = window.open('', '_blank', 'width=980,height=720');
   if (!w) return;
   w.document.write(html);
   w.document.close();
+  // Printed from here rather than by a <script> inside the document: the panel's
+  // Content-Security-Policy (no inline script) is inherited by the window it opens.
+  w.focus();
+  setTimeout(() => { try { w.print(); } catch { /* window already closed */ } }, 300);
 }

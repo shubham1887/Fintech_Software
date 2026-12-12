@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Building2, Landmark, MapPin, PenLine, Save } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
 import { getField } from '@/lib/row';
+import { imageUrl } from '@/api/catalog.api';
 import { UserTypeCode } from '@/lib/roles';
 import { useAuth } from '@/features/auth/AuthContext';
 import {
@@ -19,7 +20,10 @@ import { Select } from '@/components/ui/Select';
 import { Spinner } from '@/components/ui/Spinner';
 import { ImageField } from '@/components/ui/DynamicForm';
 import { pickIcon } from '@/components/layout/iconMap';
-import { INVOICE_TEMPLATES, INVOICE_TEMPLATE_KEY, useInvoiceTemplate } from '@/lib/invoiceTemplate';
+import {
+  INVOICE_TEMPLATES, INVOICE_TEMPLATE_QUERY, INVOICE_TOKENS, SAMPLE_INVOICE_VALUES, STARTER_INVOICE_HTML,
+  renderCustomInvoice, useInvoiceTemplate,
+} from '@/lib/invoiceTemplate';
 import type { CustomScreenProps } from './registry';
 
 type Row = Record<string, unknown>;
@@ -74,21 +78,6 @@ function profileFromRow(row: Row): Profile {
   return p;
 }
 
-/** India's financial year runs April to March — the same arithmetic the seed script does. */
-function financialYear(today = new Date()): { label: string; code: string } {
-  const start = today.getMonth() + 1 >= 4 ? today.getFullYear() : today.getFullYear() - 1;
-  const two = (y: number) => String(y % 100).padStart(2, '0');
-  return { label: `${start}-${two(start + 1)}`, code: `${two(start)}${two(start + 1)}` };
-}
-
-/** What `60_seed_document_series.sql` opens once a 15-character GSTIN is saved. */
-const SERIES = [
-  ['SALE-TAX', 'Tax invoice', 'SI/'],
-  ['SALE-BOS', 'Bill of supply', 'BS/'],
-  ['SALE-CRN', 'Credit note', 'CN/'],
-  ['SALE-DBN', 'Debit note', 'DN/'],
-  ['SELF-INV', 'Self-invoice (RCM)', 'SV/'],
-];
 
 const ACCOUNT_TYPES = ['Savings', 'Current', 'Overdraft', 'Cash Credit'];
 
@@ -191,7 +180,9 @@ export function InvoiceSettingsScreen({ def }: CustomScreenProps) {
   // controller is not self-service, so they are Admin + Support. The accountant reads it (the
   // controller is granted to the Accounting set) and must not be shown a Save it cannot use.
   const roleId = user?.UserTypeID ?? 0;
-  const canWrite = roleId === UserTypeCode.Admin || roleId === UserTypeCode.SupportUser;
+  // The accountant edits this screen too (ApiAccessPolicy.AccountingDeskWrite).
+  const canWrite =
+    roleId === UserTypeCode.Admin || roleId === UserTypeCode.SupportUser || roleId === UserTypeCode.Accountant;
 
   const { data: rows = [], isPending } = useQuery({
     queryKey: ['crud', 'InvoiceSetting/GetAll'],
@@ -222,7 +213,6 @@ export function InvoiceSettingsScreen({ def }: CustomScreenProps) {
 
   const { errors, warnings } = validate(profile);
   const errorCount = Object.keys(errors).length;
-  const fy = financialYear();
   const derivedStateCode = stateCodeFromGstin(profile.GSTIN);
 
   /**
@@ -521,47 +511,9 @@ export function InvoiceSettingsScreen({ def }: CustomScreenProps) {
 
       <InvoiceTemplateCard canWrite={canWrite} />
 
-      {/* ── The step after this one ───────────────────────────────────────────────── */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Document series</CardTitle>
-          <span className="text-xs text-slate-400">FY {fy.label} · stored as {fy.code}</span>
-        </CardHeader>
-        <CardBody className="space-y-3">
-          <p className="text-sm text-slate-500">
-            Saving a 15-character GSTIN does not by itself create the numbering series. Run the seed
-            script once afterwards — it is idempotent, so running it again changes nothing — and these
-            five open for the current financial year under that GSTIN:
-          </p>
-          <div className="overflow-hidden rounded-lg border border-slate-200">
-            <table className="w-full text-sm">
-              <tbody className="divide-y divide-slate-100">
-                {SERIES.map(([code, label, prefix]) => (
-                  <tr key={code}>
-                    <td className="px-3 py-2 font-mono text-xs text-slate-500">{code}</td>
-                    <td className="px-3 py-2 text-slate-700">{label}</td>
-                    <td className="px-3 py-2 font-mono text-xs text-slate-800">
-                      {prefix}
-                      {fy.code}/00001
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Note tone="info">
-            <p className="font-mono">
-              sqlcmd -S &lt;server&gt; -d &lt;database&gt; -E -C -i
-              Fino_API\Scripts\install\60_seed_document_series.sql
-            </p>
-            <p>
-              A series for the NEXT financial year has to be opened before 1 April or invoicing stops
-              that morning. The script deliberately opens the current year only — an unused open
-              series still appears in GSTR-1&apos;s &ldquo;Documents Issued&rdquo; table.
-            </p>
-          </Note>
-        </CardBody>
-      </Card>
+      <InvoiceHtmlCard canWrite={canWrite} logo={profile.LogoURL} signature={profile.SignatureURL} />
+
+      <NumberingCard canWrite={canWrite} />
 
       {canWrite && (
         <div className="flex justify-end">
@@ -575,27 +527,18 @@ export function InvoiceSettingsScreen({ def }: CustomScreenProps) {
   );
 }
 
-/**
- * Which layout the bills print in. One SettingMaster row (`InvoiceTemplate`) rather than a new
- * column on InvoiceSettings — see lib/invoiceTemplate.ts for why — read by the Invoices screen
- * each time a bill is opened, so a change here shows on the very next print.
- */
+/** Which layout the bills print in — the four built-in ones, or the company's own HTML. */
 function InvoiceTemplateCard({ canWrite }: { canWrite: boolean }) {
   const toast = useToast();
   const qc = useQueryClient();
-  const { template, settingId, loading } = useInvoiceTemplate();
+  const { template, loading } = useInvoiceTemplate();
 
   const save = useMutation({
-    mutationFn: (value: string) => {
-      const base = { Key: INVOICE_TEMPLATE_KEY, Value: value, IsOn: true, IsSecure: false, IsPassword: false, Description: 'Invoice print layout (Classic / Modern / Compact / Letterhead)' };
-      return settingId > 0
-        ? apiPost('SettingMaster/Update', { SettingMasterID: settingId, ...base })
-        : apiPost('SettingMaster/Create', base);
-    },
+    mutationFn: (value: string) => apiPost('InvoiceTemplate/Save', { Layout: value }),
     onSuccess: (res, value) => {
       if (!res.ok) { toast.error(res.message || 'The template could not be saved.'); return; }
       toast.success(`Invoices will print in the ${value} layout.`);
-      qc.invalidateQueries({ queryKey: ['crud', 'SettingMaster/GetAll'] });
+      qc.invalidateQueries({ queryKey: INVOICE_TEMPLATE_QUERY });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -603,14 +546,14 @@ function InvoiceTemplateCard({ canWrite }: { canWrite: boolean }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Invoice template</CardTitle>
+        <CardTitle>Invoice layout</CardTitle>
         <span className="text-xs text-slate-400">How the bills on the Invoices screen print</span>
       </CardHeader>
       <CardBody>
         {loading ? (
           <Spinner className="size-5 text-brand-500" />
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {INVOICE_TEMPLATES.map((t) => {
               const active = t.value === template;
               return (
@@ -632,7 +575,261 @@ function InvoiceTemplateCard({ canWrite }: { canWrite: boolean }) {
           </div>
         )}
         <p className="mt-3 text-xs text-slate-400">
-          The company logo above prints on the Classic, Modern and Compact layouts; Letterhead leaves the top blank for pre-printed paper.
+          The logo and the authorised signature above print on every layout except Letterhead, which leaves the top blank for pre-printed paper.
+        </p>
+      </CardBody>
+    </Card>
+  );
+}
+
+/**
+ * The company's own invoice design: HTML with placeholders, a live preview filled with a sample
+ * invoice, and one click to start from a working layout. It prints when the layout above is
+ * "Custom HTML"; until then it is kept but unused.
+ */
+function InvoiceHtmlCard({ canWrite, logo, signature }: { canWrite: boolean; logo: string; signature: string }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { template, customHtml, loading } = useInvoiceTemplate();
+  const [draft, setDraft] = useState<string | null>(null);
+  const html = draft ?? customHtml;
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  const save = useMutation({
+    mutationFn: (useIt: boolean) => apiPost('InvoiceTemplate/Save', useIt ? { Html: html, Layout: 'Custom' } : { Html: html }),
+    onSuccess: (res, useIt) => {
+      if (!res.ok) { toast.error(res.message || 'The template could not be saved.'); return; }
+      toast.success(useIt ? 'Template saved — invoices now print in your design.' : 'Template saved.');
+      setDraft(null);
+      qc.invalidateQueries({ queryKey: INVOICE_TEMPLATE_QUERY });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const insert = (token: string) => {
+    const el = ref.current;
+    const start = el?.selectionStart ?? html.length;
+    const end = el?.selectionEnd ?? html.length;
+    setDraft(html.slice(0, start) + token + html.slice(end));
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + token.length, start + token.length); });
+  };
+
+  const preview = useMemo(() => {
+    const img = (url: string, cls: string) => (url ? `<img class="${cls}" src="${imageUrl(url)}" alt="" />` : '');
+    return renderCustomInvoice(html || '<p style="color:#94a3b8">Start typing, or load the starter design.</p>', {
+      ...SAMPLE_INVOICE_VALUES,
+      '[LOGO]': img(logo, 'logo'),
+      '[SIGNATURE]': img(signature, 'sig') || SAMPLE_INVOICE_VALUES['[SIGNATURE]'],
+    });
+  }, [html, logo, signature]);
+
+  const dirty = draft !== null && draft !== customHtml;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Invoice HTML template</CardTitle>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${template === 'Custom' ? 'bg-success-50 text-success-700' : 'bg-slate-100 text-slate-500'}`}>
+          {template === 'Custom' ? 'In use' : 'Not in use — choose "Custom HTML" above to print with it'}
+        </span>
+      </CardHeader>
+      <CardBody className="space-y-3">
+        {loading ? <Spinner className="size-5 text-brand-500" /> : (
+          <>
+            <div className="flex flex-wrap gap-1">
+              {INVOICE_TOKENS.map((t) => (
+                <button key={t.token} type="button" title={t.label} disabled={!canWrite} onClick={() => insert(t.token)}
+                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 hover:border-brand-300 hover:text-brand-600 disabled:opacity-50">
+                  {t.token}
+                </button>
+              ))}
+            </div>
+            <div className="grid gap-4 xl:grid-cols-2">
+              <textarea
+                ref={ref}
+                value={html}
+                onChange={(e) => setDraft(e.target.value)}
+                readOnly={!canWrite}
+                spellCheck={false}
+                placeholder="<div>[COMPANY-NAME] … [ITEMS-TABLE] … [SIGNATURE]</div>"
+                className="h-[520px] w-full resize-y rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none"
+              />
+              <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Live preview (sample invoice)</div>
+                <iframe title="Invoice preview" srcDoc={preview} sandbox="" className="h-[490px] w-full" />
+              </div>
+            </div>
+            {canWrite && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button variant="outline" size="sm" onClick={() => setDraft(STARTER_INVOICE_HTML)}>Load starter design</Button>
+                <div className="flex gap-2">
+                  {dirty && <Button variant="ghost" size="sm" onClick={() => setDraft(null)}>Discard changes</Button>}
+                  <Button variant="outline" size="sm" onClick={() => save.mutate(false)} loading={save.isPending && save.variables === false} disabled={!dirty}>Save template</Button>
+                  <Button size="sm" onClick={() => save.mutate(true)} loading={save.isPending && save.variables === true} disabled={!html.trim()}>
+                    <Save className="mr-1.5 size-4" /> Save & use for invoices
+                  </Button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+interface SeriesRow {
+  TaxDocumentSeriesID: number; SeriesCode: string; DocumentType: string; Prefix: string; FinancialYear: string;
+  CurrentNumber: number; NumberLength: number; IsActive: boolean; NextNumber: string; Locked: boolean;
+}
+interface SeriesData { CompanyGSTIN: string; CurrentFinancialYear: string; NextFinancialYear: string; Series: SeriesRow[] }
+
+const DOC_LABEL: Record<string, string> = {
+  TaxInvoice: 'Tax invoice', BillOfSupply: 'Bill of supply', CreditNote: 'Credit note', DebitNote: 'Debit note', SelfInvoice: 'Self invoice (RCM)',
+};
+
+/**
+ * Invoice numbering — the series each kind of document is numbered from: its prefix, how many
+ * digits, and where it starts, with the next number shown as it will print. A series that has
+ * already issued a number keeps its prefix and start for the rest of the year (GST wants every
+ * series unbroken); the server enforces that, the screen just says so up front.
+ */
+function NumberingCard({ canWrite }: { canWrite: boolean }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data, isPending } = useQuery({
+    queryKey: ['document-series'],
+    queryFn: async () => {
+      const res = await apiPost<SeriesData>('DocumentSeries/Select', {});
+      if (!res.ok) throw new Error(res.message || 'Could not load the numbering series.');
+      return res.data as SeriesData;
+    },
+  });
+  const [edits, setEdits] = useState<Record<number, { Prefix: string; NumberLength: string; StartFrom: string }>>({});
+
+  const save = useMutation({
+    mutationFn: (r: SeriesRow) => {
+      const e = edits[r.TaxDocumentSeriesID];
+      return apiPost<{ NextNumber: string }>('DocumentSeries/Save', {
+        TaxDocumentSeriesID: r.TaxDocumentSeriesID,
+        Prefix: e?.Prefix ?? r.Prefix,
+        NumberLength: Number(e?.NumberLength ?? r.NumberLength) || r.NumberLength,
+        StartFrom: r.Locked ? 0 : Number(e?.StartFrom || 0),
+        IsActive: r.IsActive,
+      });
+    },
+    onSuccess: (res, r) => {
+      if (!res.ok) { toast.error(res.message || 'Could not save the series.'); return; }
+      toast.success(`Saved — next number ${res.data?.NextNumber ?? ''}`);
+      setEdits((m) => { const n = { ...m }; delete n[r.TaxDocumentSeriesID]; return n; });
+      qc.invalidateQueries({ queryKey: ['document-series'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const openNext = useMutation({
+    mutationFn: () => apiPost<{ Opened: number; FinancialYear: string }>('DocumentSeries/OpenNextYear', {}),
+    onSuccess: (res) => {
+      if (!res.ok) { toast.error(res.message || 'Could not open next year.'); return; }
+      toast.success(res.data?.Opened ? `${res.data.Opened} series opened for FY ${res.data.FinancialYear}.` : 'Next year is already open.');
+      qc.invalidateQueries({ queryKey: ['document-series'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const rows = data?.Series ?? [];
+  const nextOpen = data ? rows.some((r) => r.FinancialYear === data.NextFinancialYear) : true;
+  const fyLabel = (fy: string) => (fy.length === 4 ? `20${fy.slice(0, 2)}-${fy.slice(2)}` : fy);
+  const preview = (r: SeriesRow) => {
+    const e = edits[r.TaxDocumentSeriesID];
+    if (!e) return r.NextNumber;
+    const len = Math.max(1, Number(e.NumberLength) || r.NumberLength);
+    const n = r.Locked ? r.CurrentNumber + 1 : Math.max(1, Number(e.StartFrom) || r.CurrentNumber + 1);
+    return `${(e.Prefix ?? r.Prefix).toUpperCase()}${r.FinancialYear}/${String(n).padStart(len, '0')}`;
+  };
+  const set = (r: SeriesRow, patch: Partial<{ Prefix: string; NumberLength: string; StartFrom: string }>) =>
+    setEdits((m) => ({
+      ...m,
+      [r.TaxDocumentSeriesID]: { ...{ Prefix: r.Prefix, NumberLength: String(r.NumberLength), StartFrom: '' }, ...m[r.TaxDocumentSeriesID], ...patch },
+    }));
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Invoice numbering</CardTitle>
+        <div className="flex items-center gap-2">
+          {data && <span className="text-xs text-slate-400">Current FY {fyLabel(data.CurrentFinancialYear)}</span>}
+          {canWrite && data && !nextOpen && (
+            <Button size="sm" variant="outline" onClick={() => openNext.mutate()} loading={openNext.isPending}>
+              Open FY {fyLabel(data.NextFinancialYear)}
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+      <CardBody className="space-y-3">
+        {isPending ? <Spinner className="size-5 text-brand-500" /> : rows.length === 0 ? (
+          <Note tone="warn">
+            <p>No numbering series yet. Save the company GSTIN above, then run the install script
+              <span className="font-mono"> 60_seed_document_series.sql</span> once to open the first year.</p>
+          </Note>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full min-w-[820px] text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <th className="px-3 py-2">Document</th>
+                  <th className="px-3 py-2">FY</th>
+                  <th className="px-3 py-2">Prefix</th>
+                  <th className="px-3 py-2">Digits</th>
+                  <th className="px-3 py-2">Start from</th>
+                  <th className="px-3 py-2">Issued</th>
+                  <th className="px-3 py-2">Next number</th>
+                  <th className="px-3 py-2" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((r) => {
+                  const e = edits[r.TaxDocumentSeriesID];
+                  return (
+                    <tr key={r.TaxDocumentSeriesID}>
+                      <td className="px-3 py-2 font-medium text-slate-700">{DOC_LABEL[r.DocumentType] ?? r.DocumentType}</td>
+                      <td className="px-3 py-2 text-slate-500">{fyLabel(r.FinancialYear)}</td>
+                      <td className="px-3 py-2">
+                        <input value={e?.Prefix ?? r.Prefix} maxLength={4} disabled={!canWrite || r.Locked}
+                          title={r.Locked ? 'Numbers are already issued in this series, so its prefix is fixed for this year.' : 'Up to 4 characters'}
+                          onChange={(ev) => set(r, { Prefix: ev.target.value.toUpperCase() })}
+                          className="h-8 w-20 rounded-md border border-slate-200 px-2 font-mono text-xs uppercase disabled:bg-slate-50 disabled:text-slate-400" />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input type="number" min={1} max={8} value={e?.NumberLength ?? r.NumberLength} disabled={!canWrite}
+                          onChange={(ev) => set(r, { NumberLength: ev.target.value })}
+                          className="h-8 w-16 rounded-md border border-slate-200 px-2 text-xs tabular-nums disabled:bg-slate-50" />
+                      </td>
+                      <td className="px-3 py-2">
+                        {r.Locked ? <span className="text-xs text-slate-400">—</span> : (
+                          <input type="number" min={1} placeholder="1" value={e?.StartFrom ?? ''} disabled={!canWrite}
+                            onChange={(ev) => set(r, { StartFrom: ev.target.value })}
+                            className="h-8 w-24 rounded-md border border-slate-200 px-2 text-xs tabular-nums disabled:bg-slate-50" />
+                        )}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-slate-500">{r.CurrentNumber}</td>
+                      <td className="px-3 py-2 font-mono text-xs font-semibold text-slate-800">{preview(r)}</td>
+                      <td className="px-3 py-2 text-right">
+                        {canWrite && e && (
+                          <Button size="sm" onClick={() => save.mutate(r)} loading={save.isPending && save.variables?.TaxDocumentSeriesID === r.TaxDocumentSeriesID}>
+                            Save
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="text-xs text-slate-400">
+          Number = prefix + financial year + / + running number, at most 16 characters (the GST limit). Open next year&apos;s series before 1 April, or invoicing stops that morning.
         </p>
       </CardBody>
     </Card>

@@ -234,6 +234,75 @@ judti hai; credentials wahi se aate hain, appsettings se nahi.
 |---|---|---|---|
 | JaiJui | `JaiJuiGatewayResolver` | `Fino.JaiJuiApi` | Pure DMT + payout DMT |
 | Nexmint | `NexmintGatewayResolver` | `Fino.NexmintApi` | Payout (single call, sender register nahi) |
+| RabiPay | `RabiPayGatewayResolver` | `Fino.RabiPayApi` | Payout as DMT (Nexmint jaisa protocol, `bank_name` optional) |
+| Eko | `EkoAccountResolver.ForDmt` | `Fino.EkoApi` | **Pure DMT** (Fino ya Levin) — sender eKYC + recipient + har transfer par OTP, Eko par |
+
+### Eko (EPS v3) — DMT, AePS, UPI cash withdrawal, BBPS, Recharge
+
+Ek hi Eko account, rail ke hisaab se alag provider rows. Seed:
+`deploy/optional-seeds/eko_provider_seed.sql` (sab **inactive**, credentials khaali).
+Verification APIs (PAN, bank verify, GST, DigiLocker …) jaan-boojh kar **shaamil nahi** hain.
+
+| Field ("Add API") | Kya daalein |
+|---|---|
+| `ProviderName` | Naam mein **Eko** zaroori. `Eko DMT` (DMT-Fino + AePS + UPI cash), `Eko DMT Levin` (Levin rail), `Eko BBPS`, `Eko Recharge` |
+| `LoginID` | `initiator_id` (registered mobile); chaaho to `\|user_code` ke saath — `9962981729\|20810200` |
+| `Token` | `access_key` (sirf signature banata hai, kabhi bheja nahi jaata) |
+| `ProviderUniqueID` | `developer_key` |
+| `ProviderUrl` | khaali = production; `https://staging.eko.in/ekoapi/v3` = UAT |
+
+- **DMT**: "DMT Settings" row `EkoDMT` → `ProviderCode = Eko DMT`, **Payout DMT tick NAHI** (pure DMT).
+  Transfer se pehle screen `api/EkoDmt/*` chalati hai: GetSender → OnboardSender → SenderEkyc →
+  ValidateSenderEkycOtp (Levin: LevinValidateAadhaar/LevinVerifyAadhaarOtp) → AddRecipient →
+  SendTransferOtp. Phir normal DMT transfer, request mein `ProviderRecipientID`, `ProviderOtp`,
+  `ProviderOtpRefID` bhar ke. Sirf poore rupaye.
+  Web panel: ye sab **Money Transfer screen** mein hi hai (`Fino_Web/src/pages/dmt/EkoSender.tsx`).
+  Screen `EkoDmt/Mode` se poochti hai ki rail abhi Eko hai ya nahi; Eko ho to sender ke neeche
+  "Eko registration" card (onboard → Aadhaar + fingerprint eKYC → OTP) aata hai, aur Send dabane par
+  beneficiary Eko par apne-aap register hota hai, OTP jaata hai, phir transfer. Fingerprint PC ke RD
+  service (127.0.0.1:11100–11120) se; Android app mein abhi PID capture bridge nahi hai.
+- **Refund pending (tx_status 3) FAIL nahi hai** — paisa Eko tab lautata hai jab customer ka refund OTP
+  diya jaaye (`api/EkoAdmin/RefundOtp` → `Refund`). Uske baad agla status check tx_status 4 padhta hai
+  aur pipeline retailer ko ek hi baar refund karti hai.
+- **"Transaction not found" (status 69) bhi FAIL nahi hai** — Eko is par `tx_status "1"` bhejta hai,
+  par timeout ke baad "abhi tak nahi mila" bilkul aisa hi dikhta hai. PENDING rehta hai.
+- **AePS**: "AEPS Setting" row `Eko Fingpay` → `PublicKey` = Fingpay ka RSA public key (Eko Console →
+  Credentials; Fingpay ka UAT nahi hai), `MerchantID` = konsi Eko provider row. Retailer ek baar:
+  `api/EkoAeps/OnboardAgent` (user_code `ProviderUserMappings` mein, key `EkoUserCode`) → `Activate`
+  → `KycSendOtp` → `KycVerifyOtp` → `KycBiometric`; roz `DailyAuth`. Withdrawal par wallet **success
+  ke baad hi** credit hota hai (`EkoCashInSettler`), ek hi baar. Aadhaar kabhi store/log nahi hota.
+  Fund settlement (`api/EkoAdmin/*Settlement*`) sirf admin — retailer ka wallet pehle hi credit hai.
+- **UPI cash withdrawal**: `api/EkoUpiCash/GenerateQr` (₹200–5,000, ₹100 ke multiple, asli GPS) →
+  QR dikhao → `TransactionStatus` poll. QR dikhna = paisa nahi aaya; sirf `tx_status "0"` = paid.
+  Operator naam mein "UPI" + "Cash" ho to us par book hota hai, warna AePS cash withdrawal par.
+- **BBPS / Recharge**: Setting → Configuration mein OpCode = `operator_id|category[|param1|param2]`,
+  jaise `53|8`, UPPCL `190|8|district_discome`. Ids `api/EkoLookup/BbpsOperators` aur
+  `BbpsCategories` se (live list hi sahi hai).
+- Check: `dotnet run --project tools/verify-eko` (bina keys, 101 checks) aur
+  `tools/probe-eko-uat` (keys env vars mein, sirf read calls).
+
+Do ya teen rail ek saath active hon to **sabse chhota `Sequence` jeetta hai**; barabar ho to
+purana rail (JaiJui → Nexmint → RabiPay).
+
+### RabiPay payout — panel par kya bharna hai
+
+Seed: `deploy/optional-seeds/rabipay_provider_seed.sql` (dono row **inactive** banata hai).
+
+| Field ("Add API") | Kya daalein |
+|---|---|
+| `ProviderName` | Naam mein **RabiPay** aana chahiye (seed: `RabiPay Payout`) |
+| `LoginID` | `client_id` |
+| `Token` | `client_secret` |
+| `ProviderUniqueID` | **webhook `jwt_secret`** — jo RabiPay ke Developer Settings → Webhook Configuration mein khud set kiya |
+| `ProviderUrl` | khaali = live; `https://api.rabipay.in/api/v1/gateway/sandbox` = test |
+
+"DMT Settings" row `RabiPayPayout`: **Payout DMT tick**, Active, aur `Sequence` us rail se chhota
+jise RabiPay replace kare. RabiPay panel mein: server IP whitelist + Payout webhook URL
+`https://<host>/api/Callback/p/<CallbackKey>`. Check: `dotnet run --project tools/verify-rabipay-payout`.
+
+Sandbox test accounts (RabiPay docs): `2222222222`/`HDFC0000002` = SUCCESS,
+`1111111111`/`SBIN0000001` = PENDING, `3333333333`/`ICIC0000003` = FAILED (refund pending),
+`4444444444`/`AXIS0000004` = FAILED (refund complete).
 
 ### Nexmint payout — panel par kya bharna hai
 

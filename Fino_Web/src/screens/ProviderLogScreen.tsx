@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 
-import { subDays } from 'date-fns';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
 import { getField } from '@/lib/row';
@@ -34,7 +33,7 @@ interface Filters {
 }
 
 const defaults = (): Filters => ({
-  fromDate: apiDate(subDays(new Date(), 7)),
+  fromDate: apiDate(new Date()),
   toDate: apiDate(new Date()),
   providerId: '0',
   serviceId: '0',

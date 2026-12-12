@@ -45,6 +45,8 @@
     <ProjectReference Include="..\Fino.JaiJuiApi\Fino.JaiJuiApi.csproj" />
     <ProjectReference Include="..\Fino.Pay1Api\Fino.Pay1Api.csproj" />
     <ProjectReference Include="..\Fino.NexmintApi\Fino.NexmintApi.csproj" />
+    <ProjectReference Include="..\Fino.RabiPayApi\Fino.RabiPayApi.csproj" />
+    <ProjectReference Include="..\Fino.EkoApi\Fino.EkoApi.csproj" />
   </ItemGroup>
 
 
@@ -53,5 +55,27 @@
          have to travel with the published build, not just live in the source tree. -->
     <Content Include="Scripts\install\**\*.sql" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- The WhatsApp bridge (..\Fino_WhatsAppBridge) rides inside every publish as whatsapp-bridge\,
+       with its own node.exe, so a client server needs nothing installed and nobody has to set it
+       up by hand. Services/WhatsApp/WhatsAppBridgeHost.cs looks for it there. -->
+  <PropertyGroup>
+    <WaBridgeSrc>$(MSBuildProjectDirectory)\..\Fino_WhatsAppBridge\</WaBridgeSrc>
+    <WaNodeExe Condition="'$(WaNodeExe)' == ''">$(ProgramFiles)\nodejs\node.exe</WaNodeExe>
+  </PropertyGroup>
+  <Target Name="PublishWhatsAppBridge" AfterTargets="Publish">
+    <PropertyGroup>
+      <WaBridgeOut>$(PublishDir)whatsapp-bridge\</WaBridgeOut>
+    </PropertyGroup>
+    <Exec Condition="!Exists('$(WaBridgeSrc)node_modules')" WorkingDirectory="$(WaBridgeSrc)" Command="npm ci --ignore-scripts --no-audit --no-fund" />
+    <ItemGroup>
+      <WaBridgeFiles Include="$(WaBridgeSrc)bridge.mjs;$(WaBridgeSrc)package.json;$(WaBridgeSrc)package-lock.json" />
+      <WaBridgeModules Include="$(WaBridgeSrc)node_modules\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WaBridgeFiles)" DestinationFolder="$(WaBridgeOut)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(WaBridgeModules)" DestinationFiles="@(WaBridgeModules->'$(WaBridgeOut)node_modules\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy Condition="Exists('$(WaNodeExe)')" SourceFiles="$(WaNodeExe)" DestinationFolder="$(WaBridgeOut)node\" SkipUnchangedFiles="true" />
+    <Warning Condition="!Exists('$(WaNodeExe)')" Text="node.exe not found at $(WaNodeExe); the WhatsApp bridge will rely on Node being installed on the server. Pass -p:WaNodeExe=path\to\node.exe." />
+  </Target>
 
 </Project>

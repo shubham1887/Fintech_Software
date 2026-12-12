@@ -6,12 +6,15 @@ import android.webkit.WebView
 import com.fintech.portal.config.ConfigStore
 import com.fintech.portal.push.PushChannels
 import com.fintech.portal.push.PushManager
+import com.fintech.portal.update.UpdateManager
 
 class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
         ConfigStore.init(this)
+        // The last version.json seen, so a phone that opens offline is still held to it.
+        UpdateManager.init(this)
 
         // Channels first, and unconditionally: a push can arrive before the app is ever
         // opened, and since Android 8 a notification whose channel does not exist is dropped

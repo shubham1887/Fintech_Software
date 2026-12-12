@@ -5,6 +5,16 @@ namespace FintechApp.Helpers
 {
     public class Logger
     {
+        /// <summary>
+        /// Passwords, tokens, auth keys, Aadhaar, PAN and card numbers are masked before a line is
+        /// written. A log file is read by more people, and kept for longer, than the data it quotes.
+        /// Set from Security:Masking:AppLogs at startup.
+        /// </summary>
+        public static bool MaskSensitiveData { get; set; } = true;
+
+        private static string Clean(string? text) =>
+            MaskSensitiveData ? FintechApp.Security.SensitiveDataMasker.Mask(text, FintechApp.Security.SensitiveDataMasker.Level.Secrets, digitShapes: true) : (text ?? string.Empty);
+
         public void Write(Exception ex)
         {
             try
@@ -17,10 +27,10 @@ namespace FintechApp.Helpers
                 string fileName = $"Error_{DateTime.Now:yyyyMMdd}.log";
                 string filePath = Path.Combine(logPath, fileName);
 
-                string logMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.Message}\n{ex.StackTrace}\n";
+                string logMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {Clean(ex.Message)}\n{ex.StackTrace}\n";
                 if (ex.InnerException != null)
                 {
-                    logMessage += $"Inner Exception: {ex.InnerException.Message}\n{ex.InnerException.StackTrace}\n";
+                    logMessage += $"Inner Exception: {Clean(ex.InnerException.Message)}\n{ex.InnerException.StackTrace}\n";
                 }
                 logMessage += new string('-', 100) + "\n";
 
@@ -44,8 +54,8 @@ namespace FintechApp.Helpers
                 Directory.CreateDirectory(dir);
                 File.AppendAllText(
                     Path.Combine(dir, $"Error_{DateTime.Now:yyyyMMdd}.log"),
-                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.Message}\n{ex.StackTrace}\n"
-                    + (ex.InnerException != null ? $"Inner Exception: {ex.InnerException.Message}\n{ex.InnerException.StackTrace}\n" : string.Empty)
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {Clean(ex.Message)}\n{ex.StackTrace}\n"
+                    + (ex.InnerException != null ? $"Inner Exception: {Clean(ex.InnerException.Message)}\n{ex.InnerException.StackTrace}\n" : string.Empty)
                     + new string('-', 100) + "\n");
             }
             catch
@@ -65,7 +75,7 @@ namespace FintechApp.Helpers
                 string fileName = $"Info_{DateTime.Now:yyyyMMdd}.log";
                 string filePath = Path.Combine(logPath, fileName);
 
-                string logMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}\n";
+                string logMessage = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {Clean(message)}\n";
                 File.AppendAllText(filePath, logMessage);
             }
             catch

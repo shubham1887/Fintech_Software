@@ -19,7 +19,8 @@ namespace FintechApp.Requests.EmailSetting
         {
             RuleFor(x => x.EmailSettingMasterID).GreaterThan(0);
             RuleFor(x => x.Email).NotEmpty().EmailAddress().MaximumLength(100);
-            RuleFor(x => x.Password).NotEmpty().MaximumLength(100);
+            // Blank on update = keep the stored password (the list never sends it back).
+            RuleFor(x => x.Password).MaximumLength(100);
             RuleFor(x => x.HostName).NotEmpty().MaximumLength(100);
             RuleFor(x => x.Port).GreaterThan(0);
         }

@@ -25,5 +25,6 @@ namespace FintechApp.Interfaces.Services
         // step-7 admin debits this nets to the admin profit P-(R+D+S). Other services: credits the
         // single net admin commission (legacy). Reversed by RefundTransaction if the txn later fails.
         Task CreditAdminOutcome(int transactionMasterID);
+        Task ReverseAdminOutcomeForReroute(int transactionMasterID);
     }
 }

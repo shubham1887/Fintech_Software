@@ -1,5 +1,7 @@
 import { apiPost } from '@/lib/apiClient';
 import type { LoginResult } from '@/types/auth';
+import { deviceId, rememberGeo } from '@/lib/device';
+import { getPosition, locationChannel, type LocationStatus } from '@/lib/location';
 
 export interface LoginCredentials {
   mobileNumber: string;
@@ -7,40 +9,39 @@ export interface LoginCredentials {
 }
 
 /**
- * Where this sign-in is happening, if the browser will say so without being asked.
- *
- * The Login History report shows a latitude, a longitude and a place for every sign-in, and on the
- * web that figure can only come from the browser. Two rules make this safe to call on the login
- * screen: permission is never REQUESTED (`maximumAge` lets a previously-granted, already-cached
- * position answer instantly, and a browser that would have to prompt simply times out), and the
- * whole thing is bounded — after three seconds the sign-in goes ahead with no location rather than
- * waiting on a dialog nobody is looking at. A denial, an insecure origin, or a browser with no
- * geolocation at all all land in the same place: blank fields, and a login that works.
+ * Where this sign-in is happening. Bounded: someone who ignores the permission prompt gets a
+ * refusal the login screen explains, never an endless spinner.
  */
 async function currentPosition(): Promise<{ Latitude: string; Longitude: string }> {
-  const blank = { Latitude: '', Longitude: '' };
-  if (typeof navigator === 'undefined' || !navigator.geolocation) return blank;
-  try {
-    return await new Promise((resolve) => {
-      // Long enough for the browser's own permission prompt to be answered: three seconds was
-      // shorter than the time it takes to read the prompt, so a first sign-in on any machine
-      // logged no location even when the person pressed Allow.
-      const done = setTimeout(() => resolve(blank), 12_000);
-      navigator.geolocation.getCurrentPosition(
-        (p) => {
-          clearTimeout(done);
-          resolve({
-            Latitude: p.coords.latitude.toFixed(6),
-            Longitude: p.coords.longitude.toFixed(6),
-          });
-        },
-        () => { clearTimeout(done); resolve(blank); },
-        { enableHighAccuracy: false, timeout: 11_000, maximumAge: 10 * 60_000 },
-      );
-    });
-  } catch {
-    return blank;
+  // Inside the Android app this asks the phone (which also raises the permission prompt and
+  // knows "location switched off" from "refused"); in a browser it is navigator.geolocation.
+  // A fix up to ten minutes old is fine for a sign-in. Long enough for the permission prompt to
+  // be answered: three seconds was shorter than the time it takes to read it.
+  const p = await getPosition({ timeoutMs: 11_000 });
+  lastLocation = p.status;
+  if (p.status === 'ok') {
+    rememberGeo(p.latitude, p.longitude);
+    return { Latitude: p.latitude, Longitude: p.longitude };
   }
+  return { Latitude: '', Longitude: '' };
+}
+
+/**
+ * How the last attempt to read the position ended. The server refuses a sign-in that carries no
+ * location (Security:Login:RequireLocation, on by default); when it does, the login screen uses
+ * this to tell the person WHY none was sent and how to fix it, rather than leaving them with a
+ * refusal they cannot act on.
+ */
+export type { LocationStatus };
+let lastLocation: LocationStatus = 'unknown';
+export function lastLocationStatus(): LocationStatus {
+  return lastLocation;
+}
+
+/** Ask for the position now - from a button press, which is what makes the browser show its prompt. */
+export async function requestLocation(): Promise<LocationStatus> {
+  await currentPosition();
+  return lastLocation;
 }
 
 /** POST api/Auth/login — anonymous; returns encrypted { user, tokens }. */
@@ -50,8 +51,9 @@ export async function login(creds: LoginCredentials) {
     {
       MobileNumber: creds.mobileNumber,
       Password: creds.password,
-      DeviceType: 'Web',
+      DeviceType: locationChannel(),
       IPAddress: '',
+      DeviceID: deviceId(),
       ...(await currentPosition()),
     },
     { auth: false },
@@ -71,8 +73,9 @@ export async function loginTwoFactor(input: LoginCredentials & { code: string })
       MobileNumber: input.mobileNumber,
       Password: input.password,
       Code: input.code,
-      DeviceType: 'Web',
+      DeviceType: locationChannel(),
       IPAddress: '',
+      DeviceID: deviceId(),
       ...(await currentPosition()),
     },
     { auth: false },

@@ -1,17 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { format } from 'date-fns';
 import {
-  RefreshCw, Search as SearchIcon, RotateCcw, Eye, Plus, MessageSquare, ShieldCheck,
+  AlertTriangle, ArrowLeft, ChevronRight, Clock, FileText, HandCoins, RefreshCw, Search as SearchIcon, RotateCcw, Plus,
+  MessageSquare, ShieldCheck, ToggleRight, Users,
 } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
-import { getMpinStatus } from '@/api/security.api';
 import { inr } from '@/lib/format';
 import { getField } from '@/lib/row';
 import { cn } from '@/lib/cn';
 import { useAuth } from '@/features/auth/AuthContext';
-import { isAdminTier, isRetailer } from '@/lib/roles';
-import { MyOutstandingCard } from './MyOutstandingCard';
+import { isAdminTier, isRetailer, UserTypeCode } from '@/lib/roles';
+import { MyOutstandingPanel } from './MyOutstandingCard';
 import { useToast } from '@/components/ui/Toast';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
@@ -22,6 +23,8 @@ import { Modal } from '@/components/ui/Modal';
 import { Autocomplete, type AutocompleteOption } from '@/components/ui/Autocomplete';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { StatTile, STAT_STRIP } from '@/components/ui/StatTile';
+
 import { pickIcon } from '@/components/layout/iconMap';
 import { OutstandingStatement } from './OutstandingStatement';
 import type { CustomScreenProps } from './registry';
@@ -36,9 +39,9 @@ type Row = Record<string, unknown>;
  * money went into does not matter — the debt is to a person. Reversing the funds takes the debt
  * with them; recording a collection here reduces it.
  *
- * Scoping is done by the server from the signed token: admin and support see the whole network,
- * everyone else sees their own downline. A figure here is a commercial fact about another
- * business, so the client never asks for a wider set than it is entitled to.
+ * Scoping is done by the server from the signed token. The list is the caller's DIRECT downline
+ * (the people who owe the caller); a downline's own users appear only when the caller opens that
+ * user. The statement opens as its own page with date filters, not in a dialog.
  *
  * Endpoints: CashCollection/OutstandingReport, /Statement, /Add, /SetLimit, /SendCollectionMessage.
  */
@@ -54,16 +57,23 @@ export function OutstandingScreen({ def }: CustomScreenProps) {
 
   const [search, setSearch] = useState('');
   const [applied, setApplied] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  /** Drill-down trail: the users whose direct downline is being looked at (empty = my own). */
+  const [trail, setTrail] = useState<{ id: number; name: string }[]>([]);
+  const parentUserId = trail.length ? trail[trail.length - 1].id : 0;
 
-  /** The user whose statement is open (the View button). */
+  /** The user whose statement is open — a full page, not a dialog. */
   const [viewing, setViewing] = useState<Row | null>(null);
-  /** The user a collection is being recorded against (the Add button). */
   const [collecting, setCollecting] = useState<Row | null>(null);
-  /** The user whose credit limit is being set (admin only). */
   const [limiting, setLimiting] = useState<Row | null>(null);
+  /** The cash-collection access list (every user in the network, with an on/off switch). */
+  const [managingAccess, setManagingAccess] = useState(false);
+  /** Distributor tiers: the downline list, or their own ledger with their upline. */
+  const [tab, setTab] = useState<'downline' | 'mine'>('downline');
+  // Admin, support and the accountant run the system and hold no wallet, so they never owe
+  // anybody: "My outstanding" is meaningless for them and is not shown.
+  const isSystemRole = isAdmin || roleId === UserTypeCode.Accountant;
 
-  // The network default, so the limit dialog can pre-fill it and say where it came from instead
-  // of making an admin go and look it up in Key Settings.
   const { data: defaultLimit = 0 } = useQuery({
     queryKey: ['default-credit-limit'],
     enabled: isAdmin,
@@ -72,72 +82,147 @@ export function OutstandingScreen({ def }: CustomScreenProps) {
       const rows = await fetchList('SettingMaster/GetAll', { PageNumber: 1, PageSize: 500 });
       const row = rows.find((r) => String(getField(r, 'Key') ?? '') === 'DefaultCreditLimit');
       if (!row) return 0;
-      // Honoured only while the switch is on — the same rule the server applies, so the dialog
-      // cannot advertise a default that would not actually be granted.
       return getField(row, 'IsOn') === true ? Number(getField(row, 'Value') ?? 0) || 0 : 0;
     },
   });
 
   const { data: wrapper, isFetching, refetch } = useQuery({
-    queryKey: ['outstanding-report', applied],
+    queryKey: ['outstanding-report', applied, parentUserId, showAll],
+    enabled: hasDownline, // a retailer has nobody under them — the list is never drawn
     queryFn: async () => {
       const res = await apiPost<Record<string, unknown>>('CashCollection/OutstandingReport', {
         UserID: 0, SearchText: applied, TakeCount: 0, SkipCount: 0, IsExcelDownload: false,
+        ParentUserID: parentUserId, ShowAll: showAll,
       });
       if (!res.ok) throw new Error(res.message || 'Could not load outstanding balances.');
       return (res.data ?? {}) as Record<string, unknown>;
     },
   });
 
-  const totalOutstanding = Number(getField(wrapper ?? {}, 'TotalOutstanding') ?? 0);
-  const allRows = useMemo(() => {
+  const rows = useMemo(() => {
     const d = wrapper ? getField(wrapper, 'data', 'Data') : null;
     return Array.isArray(d) ? (d as Row[]) : [];
   }, [wrapper]);
-  const withBalance = allRows.filter((r) => Number(getField(r, 'Outstanding') ?? 0) > 0);
-  // Accounts at ₹0.00 are hidden by default: the page is "who owes me", and a list padded with
-  // every account that owes nothing buries the ones that do. A search still finds them (so a
-  // limit can be set on a clean account), and the toggle shows them all.
-  const [showZero, setShowZero] = useState(false);
-  const rows = showZero || applied ? allRows : withBalance;
+  const num = (k: string) => Number(getField(wrapper ?? {}, k) ?? 0);
+  const totalOutstanding = num('TotalOutstanding');
+  const withBalance = rows.filter((r) => Number(getField(r, 'Outstanding') ?? 0) > 0).length;
+  const overLimit = num('OverLimitCount');
+  const ageing: [string, number][] = [
+    ['0–30 days', num('TotalAge0To30')], ['31–60', num('TotalAge31To60')],
+    ['61–90', num('TotalAge61To90')], ['90+', num('TotalAge90Plus')],
+  ];
+
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ['outstanding-report'] });
+    qc.invalidateQueries({ queryKey: ['outstanding-statement'] });
+    qc.invalidateQueries({ queryKey: ['live-summary'] });
+  };
 
   const remind = useMutation({
     mutationFn: (userId: number) => apiPost('CashCollection/SendCollectionMessage', { UserID: userId }),
-    onSuccess: (res) => {
-      if (res.ok) toast.success('Reminder sent.');
-      else toast.error(res.message || 'The reminder could not be sent.');
+    onSuccess: (res) => (res.ok ? toast.success('Reminder sent.') : toast.error(res.message || 'The reminder could not be sent.')),
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const access = useMutation({
+    mutationFn: (v: { userId: number; enabled: boolean }) =>
+      apiPost('CashCollection/SetAccess', { UserID: v.userId, Enabled: v.enabled }),
+    onSuccess: (res, v) => {
+      if (!res.ok) { toast.error(res.message || 'Could not change cash-collection access.'); return; }
+      toast.success(v.enabled ? 'Cash collection enabled for this user.' : 'Cash collection disabled for this user.');
+      refreshAll();
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const runSearch = () => setApplied(search.trim());
   const reset = () => { setSearch(''); setApplied(''); };
-  const refreshAll = () => {
-    qc.invalidateQueries({ queryKey: ['outstanding-report'] });
-    qc.invalidateQueries({ queryKey: ['outstanding-statement'] });
-    // The header tile reads the shared live feed, so a collection should move it immediately.
-    qc.invalidateQueries({ queryKey: ['live-summary'] });
-  };
+  const nameOf = (r: Row) => String(getField(r, 'FirmName') || getField(r, 'UserName') || '');
 
-  const columns = ['Action', '#', 'User', 'Owed to', 'Outstanding', 'Credit limit', 'Available'];
+  // ── Cash-collection access: its own page ───────────────────────────────────────────
+  if (managingAccess && isAdmin) {
+    return <CashAccessPage onBack={() => { setManagingAccess(false); refreshAll(); }} titleIcon={pickIcon(def.title)} />;
+  }
+
+  // ── Statement: its own page, with its own filters ─────────────────────────────────
+  if (viewing) {
+    const vid = Number(getField(viewing, 'UserID') ?? 0);
+    return (
+      <>
+        <PageHeader
+          title={`Outstanding statement — ${nameOf(viewing)}`}
+          subtitle={[getField(viewing, 'UserType'), getField(viewing, 'MobileNumber'),
+            getField(viewing, 'ParentName') ? `owes ${String(getField(viewing, 'ParentName'))}` : '']
+            .filter(Boolean).map(String).join(' · ')}
+          icon={pickIcon(def.title)}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setViewing(null)}>
+                <ArrowLeft className="size-4" /> Back to outstanding
+              </Button>
+              <Button size="sm" onClick={() => setCollecting(viewing)} disabled={Number(getField(viewing, 'Outstanding') ?? 0) <= 0}>
+                <Plus className="size-4" /> Record collection
+              </Button>
+            </div>
+          }
+        />
+        <Card className="p-4">
+          <OutstandingStatement userId={vid} />
+        </Card>
+        {collecting && (
+          <CollectionModal row={collecting} onClose={() => setCollecting(null)} onDone={() => { setCollecting(null); refreshAll(); }} />
+        )}
+      </>
+    );
+  }
+
+  const columns = ['User', 'Owes to', 'Outstanding', 'Credit limit', 'Utilisation', 'Last movement', 'Cash collection', 'Actions'];
+
+  // ── Retailer: their own ledger IS the page ─────────────────────────────────────────
+  // Nobody owes a retailer, so the downline list could only ever be an empty table under the
+  // header. They get what they asked this menu for: what they owe, to whom, and every entry.
+  if (!hasDownline) {
+    return (
+      <>
+        <PageHeader
+          title={def.title}
+          subtitle="What you owe your upline, your credit limit, and every entry behind it"
+          icon={pickIcon(def.title)}
+          actions={
+            <Button variant="outline" size="sm" onClick={refreshAll}>
+              <RefreshCw className="size-4" />
+              Refresh
+            </Button>
+          }
+        />
+        <MyOutstandingPanel userId={currentUserId} />
+      </>
+    );
+  }
 
   return (
     <>
       <PageHeader
         title={def.title}
-        subtitle={`${withBalance.length} account${withBalance.length === 1 ? '' : 's'} carrying a balance`}
+        subtitle={tab === 'mine'
+          ? 'What you owe your upline, and every entry behind it'
+          : trail.length
+            ? `Direct users under ${trail[trail.length - 1].name}`
+            : 'Your direct users — open one to see the users under them'}
         icon={pickIcon(def.title)}
         actions={
           <div className="flex items-center gap-2">
-            {/* Without this, setting the first limit is impossible from the UI: every account
-                starts at a zero limit and zero balance, the list hides those rows, so an admin
-                opens an empty page with nothing to click - and every credit request keeps being
-                refused. The picker does not depend on the user being listed. */}
             {isAdmin && (
-              <Button variant="outline" size="sm" onClick={() => setLimiting({})}>
-                <ShieldCheck className="size-4" />
-                Set credit limit
-              </Button>
+              <>
+                <Button variant="outline" size="sm" onClick={() => setManagingAccess(true)}>
+                  <ToggleRight className="size-4" />
+                  Cash collection access
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setLimiting({})}>
+                  <ShieldCheck className="size-4" />
+                  Set credit limit
+                </Button>
+              </>
             )}
             <Button variant="outline" size="sm" onClick={() => refetch()} loading={isFetching}>
               <RefreshCw className="size-4" />
@@ -147,170 +232,190 @@ export function OutstandingScreen({ def }: CustomScreenProps) {
         }
       />
 
-      {/* What the signed-in user themselves owes. First, because for a retailer it is the ONLY
-          part of this screen that applies — the table below is a downline view and theirs is
-          empty. Without this the feature looked like it did not apply to the people carrying the
-          debt. */}
-      <MyOutstandingCard userId={currentUserId} />
-
-      {/* Who owes ME. Hidden for a role with no downline rather than shown as a permanently empty
-          table with a "nothing outstanding" message that reads like a fault. */}
-      {(hasDownline || rows.length > 0) && (
-      <Card className="overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-slate-100 px-5 py-3.5">
-          <div className="flex items-center gap-5">
-            <Metric label="Accounts" value={String(withBalance.length)} />
-            <span className="h-8 w-px bg-slate-200/80" />
-            <Metric label="Total outstanding" value={inr(totalOutstanding)} accent />
-          </div>
-          <form
-            onSubmit={(e) => { e.preventDefault(); runSearch(); }}
-            className="flex items-end gap-2"
-          >
-            <label className="mr-2 flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-500">
-              <input type="checkbox" checked={showZero} onChange={(e) => setShowZero(e.target.checked)} className="size-3.5 rounded border-slate-300" />
-              Show ₹0.00 accounts
-            </label>
-            <Input
-              placeholder="Firm / person / mobile…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-56"
-            />
-            <Button type="submit" size="sm" loading={isFetching}>
-              <SearchIcon className="size-4" />
-              Search
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={reset}>
-              <RotateCcw className="size-4" />
-            </Button>
-          </form>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {columns.map((h) => (
-                  <th
-                    key={h}
-                    className={cn(
-                      'whitespace-nowrap px-4 py-3',
-                      ['Outstanding', 'Credit limit', 'Available'].includes(h) ? 'text-right'
-                        : h === 'Action' ? 'text-right' : 'text-left',
-                    )}
-                  >
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {isFetching ? (
-                Array.from({ length: 5 }).map((_, r) => (
-                  <tr key={r} className="border-b border-slate-100 last:border-0">
-                    {columns.map((__, c) => (
-                      <td key={c} className="px-4 py-3"><Skeleton className="h-4 w-full max-w-[110px]" /></td>
-                    ))}
-                  </tr>
-                ))
-              ) : rows.length === 0 ? (
-                <tr>
-                  <td colSpan={columns.length}>
-                    <EmptyState
-                      title="Nothing outstanding"
-                      description={
-                        isAdmin
-                          ? 'Nobody is carrying a credit balance and no credit limits are set. Until an account has a limit it cannot take funds on credit — use "Set credit limit" above to give one. Searching a firm name also finds accounts that are still at zero.'
-                          : 'Nobody in your network is carrying a credit balance. Credit limits are set by the admin.'
-                      }
-                    />
-                  </td>
-                </tr>
-              ) : (
-                rows.map((row, i) => {
-                  const userId = Number(getField(row, 'UserID') ?? 0);
-                  const owed = Number(getField(row, 'Outstanding') ?? 0);
-                  const limit = Number(getField(row, 'MaxOutstanding') ?? 0);
-                  const available = Number(getField(row, 'AvailableCredit') ?? 0);
-                  // Over the limit is not an error state — an admin lowering a limit below an
-                  // existing balance is a normal way to stop further credit — but it is the thing
-                  // the person reading this page most needs to spot.
-                  const overLimit = limit > 0 && owed > limit;
-
-                  return (
-                    <tr key={userId || i} className="border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/60">
-                      <td className="whitespace-nowrap px-4 py-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <IconBtn title="View statement" onClick={() => setViewing(row)}>
-                            <Eye className="size-3.5" />
-                          </IconBtn>
-                          <IconBtn title="Record a collection" onClick={() => setCollecting(row)} disabled={owed <= 0}>
-                            <Plus className="size-3.5" />
-                          </IconBtn>
-                          <IconBtn
-                            title="Send a reminder now"
-                            onClick={() => remind.mutate(userId)}
-                            disabled={owed <= 0 || remind.isPending}
-                          >
-                            <MessageSquare className="size-3.5" />
-                          </IconBtn>
-                          {isAdmin && (
-                            <IconBtn title="Set credit limit" onClick={() => setLimiting(row)}>
-                              <ShieldCheck className="size-3.5" />
-                            </IconBtn>
-                          )}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-400">{i + 1}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-800">{String(getField(row, 'FirmName') || getField(row, 'UserName') || '—')}</div>
-                        <div className="text-xs text-slate-500">
-                          {String(getField(row, 'MobileNumber') ?? '')}
-                          {getField(row, 'UserType') ? ` · ${String(getField(row, 'UserType'))}` : ''}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-slate-600">{String(getField(row, 'ParentName') || '—')}</td>
-                      <td className={cn(
-                        'whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums',
-                        owed > 0 ? 'text-warning-600' : 'text-slate-400',
-                      )}>
-                        {inr(owed)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
-                        {limit > 0 ? inr(limit) : <span className="text-slate-400">No credit</span>}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
-                        {overLimit
-                          ? <span className="rounded-full bg-danger-50 px-2 py-0.5 text-[11px] font-medium text-danger-700">Over limit</span>
-                          : <span className="text-slate-600">{inr(available)}</span>}
-                      </td>
-                    </tr>
-                  );
-                })
+      {/* A distributor / super distributor is on both sides of credit: owed by their users, and
+          owing their own upline. Two tabs, so each report gets the whole page. */}
+      {!isSystemRole && (
+        <div role="tablist" aria-label="Outstanding view" className="mb-4 inline-flex rounded-lg border border-slate-200 bg-white p-1">
+          {([['downline', 'Owed to me'], ['mine', 'My outstanding']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={cn(
+                'rounded-md px-4 py-1.5 text-sm font-medium transition-colors',
+                tab === key ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50',
               )}
-            </tbody>
-          </table>
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      </Card>
       )}
 
-      {/* The statement — "kab liya, kaise liya, kab diya". */}
-      <Modal
-        open={Boolean(viewing)}
-        onClose={() => setViewing(null)}
-        title={`Outstanding statement — ${String(getField(viewing ?? {}, 'FirmName') || getField(viewing ?? {}, 'UserName') || '')}`}
-        size="xl"
-      >
-        {viewing && <OutstandingStatement userId={Number(getField(viewing, 'UserID') ?? 0)} />}
-      </Modal>
+      {!isSystemRole && tab === 'mine' && <MyOutstandingPanel userId={currentUserId} />}
+
+      {tab === 'downline' && (
+        <>
+          {/* One compact strip, the same as the report screens — not four oversized boxes. */}
+          <div className={cn(STAT_STRIP, 'mb-4 grid-cols-2 lg:grid-cols-7')}>
+            <StatTile label="Total outstanding" value={inr(totalOutstanding)} icon={HandCoins} tone="text-warning-600" loading={isFetching && !wrapper} />
+            <StatTile label="Accounts owing" value={withBalance} icon={Users} tone="text-brand-600" loading={isFetching && !wrapper} />
+            <StatTile label="Over limit" value={overLimit} icon={AlertTriangle} tone={overLimit > 0 ? 'text-danger-600' : 'text-slate-400'} loading={isFetching && !wrapper} />
+            {ageing.map(([l, v]) => (
+              <StatTile key={l} label={`Ageing ${l}`} value={inr(v)} icon={Clock}
+                tone={v > 0 && l === '90+' ? 'text-danger-600' : 'text-slate-400'} loading={isFetching && !wrapper} />
+            ))}
+          </div>
+
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-slate-100 px-5 py-3.5">
+              <nav className="flex flex-wrap items-center gap-1 text-sm" aria-label="Network level">
+                <button type="button" onClick={() => setTrail([])}
+                  className={cn('rounded px-1.5 py-0.5 font-medium', trail.length ? 'text-brand-600 hover:bg-brand-50' : 'text-slate-800')}>
+                  My users
+                </button>
+                {trail.map((t, i) => (
+                  <span key={t.id} className="flex items-center gap-1">
+                    <ChevronRight className="size-3.5 text-slate-300" />
+                    <button type="button" onClick={() => setTrail(trail.slice(0, i + 1))}
+                      className={cn('rounded px-1.5 py-0.5 font-medium', i < trail.length - 1 ? 'text-brand-600 hover:bg-brand-50' : 'text-slate-800')}>
+                      {t.name}
+                    </button>
+                  </span>
+                ))}
+              </nav>
+              <form onSubmit={(e) => { e.preventDefault(); runSearch(); }} className="flex flex-1 flex-wrap items-center justify-end gap-2">
+                <label className="mr-1 flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-500">
+                  <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} className="size-3.5 rounded border-slate-300" />
+                  Show ₹0.00 accounts
+                </label>
+                <Input placeholder="Search firm / person / mobile" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+                <Button type="submit" size="sm" loading={isFetching}><SearchIcon className="size-4" /> Search</Button>
+                {applied && <Button type="button" size="sm" variant="outline" onClick={reset}><RotateCcw className="size-4" /></Button>}
+              </form>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1080px] border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    {columns.map((h) => (
+                      <th key={h} className={cn('whitespace-nowrap px-4 py-3',
+                        ['Outstanding', 'Credit limit', 'Actions'].includes(h) ? 'text-right' : 'text-left')}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {isFetching && rows.length === 0 ? (
+                    Array.from({ length: 5 }).map((_, r) => (
+                      <tr key={r} className="border-b border-slate-100 last:border-0">
+                        {columns.map((__, c) => <td key={c} className="px-4 py-3"><Skeleton className="h-4 w-full max-w-[110px]" /></td>)}
+                      </tr>
+                    ))
+                  ) : rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={columns.length}>
+                        <EmptyState
+                          title={applied ? 'No user matches the search' : 'Nothing outstanding here'}
+                          description={isAdmin
+                            ? 'No direct user carries a balance or has cash collection switched on. Tick "Show ₹0.00 accounts" to list every direct user and switch it on for the ones you choose.'
+                            : 'None of your direct users is carrying a credit balance.'}
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    rows.map((row, i) => {
+                      const userId = Number(getField(row, 'UserID') ?? 0);
+                      const owed = Number(getField(row, 'Outstanding') ?? 0);
+                      const limit = Number(getField(row, 'MaxOutstanding') ?? 0);
+                      const available = Number(getField(row, 'AvailableCredit') ?? 0);
+                      const enabled = getField(row, 'IsCashCollectionEnabled') === true;
+                      const kids = Number(getField(row, 'DirectDownlineCount') ?? 0);
+                      const used = limit > 0 ? Math.min(100, Math.round((owed / limit) * 100)) : (owed > 0 ? 100 : 0);
+                      const last = String(getField(row, 'LastMovementDate') ?? '');
+                      const lastDate = last ? new Date(last) : null;
+                      return (
+                        <tr key={userId || i} className="border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/60">
+                          <td className="px-4 py-3">
+                            <button type="button" className="text-left font-medium text-slate-800 hover:text-brand-600" onClick={() => setViewing(row)}>
+                              {nameOf(row) || '—'}
+                            </button>
+                            <div className="text-xs text-slate-500">
+                              {String(getField(row, 'MobileNumber') ?? '')}
+                              {getField(row, 'UserType') ? ` · ${String(getField(row, 'UserType'))}` : ''}
+                            </div>
+                            {kids > 0 && (
+                              <button type="button" onClick={() => setTrail([...trail, { id: userId, name: nameOf(row) }])}
+                                className="mt-0.5 inline-flex items-center gap-0.5 text-[11px] font-medium text-brand-600 hover:underline">
+                                {kids} user{kids === 1 ? '' : 's'} under them <ChevronRight className="size-3" />
+                              </button>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-slate-600">{String(getField(row, 'ParentName') || '—')}</td>
+                          <td className={cn('whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums', owed > 0 ? 'text-warning-600' : 'text-slate-400')}>
+                            {inr(owed)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">
+                            {limit > 0 ? inr(limit) : <span className="text-slate-400">No credit</span>}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-100">
+                                <div className={cn('h-full rounded-full', used >= 100 ? 'bg-danger-500' : used >= 75 ? 'bg-warning-500' : 'bg-success-500')} style={{ width: `${used}%` }} />
+                              </div>
+                              <span className="whitespace-nowrap text-xs tabular-nums text-slate-500">
+                                {limit > 0 ? (owed > limit ? 'Over limit' : `${inr(available)} free`) : '—'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
+                            {lastDate && Number.isFinite(lastDate.getTime()) && lastDate.getFullYear() > 2000 ? format(lastDate, 'dd MMM yy, HH:mm') : '—'}
+                          </td>
+                          <td className="px-4 py-3">
+                            {isAdmin ? (
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                disabled={access.isPending}
+                                onClick={() => access.mutate({ userId, enabled: !enabled })}
+                                title={enabled ? 'Cash collection is ON for this user. Click to switch off.' : 'Give this user the cash-collection (credit) facility.'}
+                                className="inline-flex items-center gap-2 text-xs font-medium"
+                              >
+                                <span className={cn('relative inline-flex h-5 w-9 items-center rounded-full transition-colors', enabled ? 'bg-success-500' : 'bg-slate-300')}>
+                                  <span className={cn('inline-block size-4 rounded-full bg-white shadow transition-transform', enabled ? 'translate-x-4' : 'translate-x-0.5')} />
+                                </span>
+                                <span className={enabled ? 'text-success-700' : 'text-slate-500'}>{enabled ? 'On' : 'Off'}</span>
+                              </button>
+                            ) : (
+                              <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-medium', enabled ? 'bg-success-50 text-success-700' : 'bg-slate-100 text-slate-500')}>
+                                {enabled ? 'On' : 'Off'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <IconBtn title="Open statement" onClick={() => setViewing(row)}><FileText className="size-3.5" /></IconBtn>
+                              <IconBtn title="Record a collection" onClick={() => setCollecting(row)} disabled={owed <= 0}><Plus className="size-3.5" /></IconBtn>
+                              <IconBtn title="Send a reminder now" onClick={() => remind.mutate(userId)} disabled={owed <= 0 || remind.isPending}><MessageSquare className="size-3.5" /></IconBtn>
+                              {isAdmin && <IconBtn title="Set credit limit" onClick={() => setLimiting(row)}><ShieldCheck className="size-3.5" /></IconBtn>}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
 
       {collecting && (
-        <CollectionModal
-          row={collecting}
-          onClose={() => setCollecting(null)}
-          onDone={() => { setCollecting(null); refreshAll(); }}
-        />
+        <CollectionModal row={collecting} onClose={() => setCollecting(null)} onDone={() => { setCollecting(null); refreshAll(); }} />
       )}
 
       {limiting && (
@@ -321,6 +426,153 @@ export function OutstandingScreen({ def }: CustomScreenProps) {
           onDone={() => { setLimiting(null); refreshAll(); }}
         />
       )}
+    </>
+  );
+}
+
+/**
+ * Who has the cash-collection (credit) facility, across the whole network, with one switch per
+ * user. Opened from "Cash collection access" next to "Set credit limit": the main Outstanding list
+ * shows only direct users who owe something, so switching the facility on for anybody else used
+ * to mean ticking "show zero accounts" and drilling down level by level.
+ *
+ * Admin, support and the accountant are never listed (the server leaves them out): they hold no
+ * wallet and never take funds on credit.
+ */
+function CashAccessPage({ onBack, titleIcon }: { onBack: () => void; titleIcon: ReturnType<typeof pickIcon> }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<'all' | 'on' | 'off'>('all');
+
+  const { data: list = [], isFetching, refetch } = useQuery({
+    queryKey: ['cash-access-list'],
+    queryFn: async () => {
+      const res = await apiPost<Record<string, unknown>>('CashCollection/OutstandingReport', {
+        UserID: 0, SearchText: '', TakeCount: 0, SkipCount: 0, IsExcelDownload: false,
+        ParentUserID: 0, ShowAll: true, WholeNetwork: true,
+      });
+      if (!res.ok) throw new Error(res.message || 'Could not load users.');
+      const d = getField((res.data ?? {}) as Row, 'data', 'Data');
+      return Array.isArray(d) ? (d as Row[]) : [];
+    },
+  });
+
+  const access = useMutation({
+    mutationFn: (v: { userId: number; enabled: boolean }) =>
+      apiPost('CashCollection/SetAccess', { UserID: v.userId, Enabled: v.enabled }),
+    onSuccess: (res, v) => {
+      if (!res.ok) { toast.error(res.message || 'Could not change cash-collection access.'); return; }
+      toast.success(v.enabled ? 'Cash collection switched on.' : 'Cash collection switched off.');
+      qc.invalidateQueries({ queryKey: ['cash-access-list'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const q = search.trim().toLowerCase();
+  const rows = list.filter((r) => {
+    const on = getField(r, 'IsCashCollectionEnabled') === true;
+    if (filter === 'on' && !on) return false;
+    if (filter === 'off' && on) return false;
+    if (!q) return true;
+    return ['FirmName', 'PersonName', 'MobileNumber', 'UserType', 'ParentName']
+      .some((k) => String(getField(r, k) ?? '').toLowerCase().includes(q));
+  });
+  const onCount = list.filter((r) => getField(r, 'IsCashCollectionEnabled') === true).length;
+
+  return (
+    <>
+      <PageHeader
+        title="Cash collection access"
+        subtitle="Switch the credit (cash-collection) facility on or off for any user in the network"
+        icon={titleIcon}
+        actions={
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={onBack}><ArrowLeft className="size-4" /> Back to outstanding</Button>
+            <Button variant="outline" size="sm" onClick={() => refetch()} loading={isFetching}><RefreshCw className="size-4" /> Refresh</Button>
+          </div>
+        }
+      />
+
+      <div className={cn(STAT_STRIP, 'mb-4 grid-cols-3')}>
+        <StatTile label="Users" value={list.length} icon={Users} tone="text-brand-600" loading={isFetching && list.length === 0} />
+        <StatTile label="Access on" value={onCount} icon={ToggleRight} tone="text-success-600" loading={isFetching && list.length === 0} />
+        <StatTile label="Access off" value={list.length - onCount} icon={ToggleRight} tone="text-slate-400" loading={isFetching && list.length === 0} />
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium">
+            {(['all', 'on', 'off'] as const).map((f) => (
+              <button key={f} type="button" onClick={() => setFilter(f)}
+                className={cn('rounded-md px-3 py-1.5 capitalize', filter === f ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700')}>
+                {f === 'all' ? 'All' : f === 'on' ? 'Access on' : 'Access off'}
+              </button>
+            ))}
+          </div>
+          <Input placeholder="Search firm / person / mobile / role" value={search} onChange={(e) => setSearch(e.target.value)} className="w-72" />
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <th className="w-12 px-4 py-3">#</th>
+                <th className="px-4 py-3">User</th>
+                <th className="px-4 py-3">Role</th>
+                <th className="px-4 py-3">Under</th>
+                <th className="px-4 py-3 text-right">Outstanding</th>
+                <th className="px-4 py-3 text-right">Credit limit</th>
+                <th className="px-4 py-3">Cash collection</th>
+              </tr>
+            </thead>
+            <tbody>
+              {isFetching && list.length === 0 ? (
+                Array.from({ length: 6 }).map((_, r) => (
+                  <tr key={r} className="border-b border-slate-100">
+                    {Array.from({ length: 7 }).map((__, c) => <td key={c} className="px-4 py-3"><Skeleton className="h-4 w-full max-w-[110px]" /></td>)}
+                  </tr>
+                ))
+              ) : rows.length === 0 ? (
+                <tr><td colSpan={7}><EmptyState title="No users" description={q ? 'No user matches the search.' : 'Nobody in this view.'} /></td></tr>
+              ) : rows.map((r, i) => {
+                const userId = Number(getField(r, 'UserID') ?? 0);
+                const on = getField(r, 'IsCashCollectionEnabled') === true;
+                const owed = Number(getField(r, 'Outstanding') ?? 0);
+                const limit = Number(getField(r, 'MaxOutstanding') ?? 0);
+                const busy = access.isPending && access.variables?.userId === userId;
+                return (
+                  <tr key={userId || i} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
+                    <td className="px-4 py-3 tabular-nums text-slate-400">{i + 1}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-800">{String(getField(r, 'FirmName') || getField(r, 'PersonName') || '—')}</div>
+                      <div className="text-xs text-slate-500">{String(getField(r, 'MobileNumber') ?? '')}</div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{String(getField(r, 'UserType') || '—')}</td>
+                    <td className="px-4 py-3 text-slate-600">{String(getField(r, 'ParentName') || '—')}</td>
+                    <td className={cn('whitespace-nowrap px-4 py-3 text-right tabular-nums', owed > 0 ? 'font-semibold text-warning-600' : 'text-slate-400')}>{inr(owed)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-slate-600">{limit > 0 ? inr(limit) : '—'}</td>
+                    <td className="px-4 py-3">
+                      <button type="button" role="switch" aria-checked={on} disabled={busy}
+                        onClick={() => access.mutate({ userId, enabled: !on })}
+                        className="inline-flex items-center gap-2 text-xs font-medium disabled:opacity-60">
+                        <span className={cn('relative inline-flex h-5 w-9 items-center rounded-full transition-colors', on ? 'bg-success-500' : 'bg-slate-300')}>
+                          <span className={cn('inline-block size-4 rounded-full bg-white shadow transition-transform', on ? 'translate-x-4' : 'translate-x-0.5')} />
+                        </span>
+                        <span className={on ? 'text-success-700' : 'text-slate-500'}>{on ? 'Active' : 'Inactive'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {rows.length > 0 && (
+          <div className="border-t border-slate-100 bg-slate-50/40 px-4 py-2.5 text-xs text-slate-500">
+            Showing <span className="font-semibold tabular-nums text-slate-700">{rows.length}</span> of {list.length} users
+          </div>
+        )}
+      </Card>
     </>
   );
 }
@@ -338,15 +590,62 @@ function CollectionModal({ row, onClose, onDone }: { row: Row; onClose: () => vo
   const owed = Number(getField(row, 'Outstanding') ?? 0);
 
   const [amount, setAmount] = useState('');
-  const [payMode, setPayMode] = useState('Cash');
+  const [payMode, setPayMode] = useState('');
   const [utr, setUtr] = useState('');
-  const [remark, setRemark] = useState('');
-  const [pin, setPin] = useState('');
 
-  // The MPIN is asked for only when the install (Key Settings) or this user requires one; the
-  // server applies the same rule, so an install with MPIN off never sees a PIN box it cannot fill.
-  const { data: mpin } = useQuery({ queryKey: ['mpin-status'], queryFn: getMpinStatus, staleTime: 60_000 });
-  const pinRequired = Boolean(mpin?.Required);
+  // "Received by" offers the same payment modes as a Fund Request (admin → Payment Modes), so a
+  // collection and the request it settles are recorded in the same words and the two reports
+  // line up. It used to be a hard-coded Cash / Bank / UPI / Cheque / Other list that matched
+  // nothing the admin had configured. "Credit" is left out: a collection is money actually
+  // received, and recording one "on credit" would be a debt paid with more debt.
+  const { data: modeRows = [], isLoading: modesLoading } = useQuery({
+    queryKey: ['fund-modes'], staleTime: 300_000,
+    queryFn: () => fetchList('Mode/GetActive', {}),
+  });
+  // Name -> ModeID, first one wins, so the Sub Mode list can be fetched for the chosen mode.
+  const modeIdByName = useMemo(() => {
+    const byKey = new Map<string, { name: string; id: number }>();
+    for (const r of modeRows) {
+      const name = String(getField(r, 'ModeName', 'Name') ?? '').trim();
+      const id = Number(getField(r, 'ModeID') ?? 0);
+      if (name && !/credit/i.test(name) && !byKey.has(name.toLowerCase())) byKey.set(name.toLowerCase(), { name, id });
+    }
+    return byKey;
+  }, [modeRows]);
+  const modeNames = useMemo(() => [...modeIdByName.values()].map((m) => m.name), [modeIdByName]);
+  // First mode preselected once the list arrives, in the admin's own order.
+  useEffect(() => {
+    if (!payMode && modeNames.length > 0) setPayMode(modeNames[0]);
+  }, [modeNames, payMode]);
+
+  // Sub Mode = WHERE the money landed (which bank account / UPI id / counter), from the same
+  // admin → Payment Modes master a Fund Request uses. Without it a collection said only "Bank
+  // Transfer" and nobody could tell which account to look in. It is saved on the statement line
+  // as "Mode / Sub Mode", so no schema change was needed.
+  const [subMode, setSubMode] = useState('');
+  const modeId = modeIdByName.get(payMode.toLowerCase())?.id ?? 0;
+  const { data: subModeRows = [], isFetching: subModesLoading } = useQuery({
+    queryKey: ['fund-submodes', modeId], enabled: modeId > 0, staleTime: 300_000,
+    queryFn: () => fetchList('SubMode/GetByModeId', { ModeID: modeId }),
+  });
+  const subModeNames = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of subModeRows) {
+      const name = String(getField(r, 'SubModeName', 'Name') ?? '').trim();
+      if (name && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push(name); }
+    }
+    return out;
+  }, [subModeRows]);
+  // A mode change makes the old sub mode meaningless; with exactly one option, take it.
+  useEffect(() => { setSubMode(''); }, [payMode]);
+  useEffect(() => {
+    if (!subMode && subModeNames.length === 1) setSubMode(subModeNames[0]);
+  }, [subModeNames, subMode]);
+  const needsSubMode = modeId > 0 && subModeNames.length > 0;
+  const [remark, setRemark] = useState('');
+  // No MPIN field here: when MPIN is in force for this user the server asks for it and the shared
+  // prompt (features/security/MpinPrompt) collects it. With MPIN off nothing is asked.
 
   const amountNum = Number(amount) || 0;
   // Collecting more than is owed would make the balance an advance payment — something nothing
@@ -358,10 +657,9 @@ function CollectionModal({ row, onClose, onDone }: { row: Row; onClose: () => vo
     mutationFn: () => apiPost('CashCollection/Add', {
       ReceiverID: userId,
       Amount: amountNum,
-      PayMode: payMode,
+      PayMode: subMode ? `${payMode} / ${subMode}` : payMode,
       UTRNumber: utr,
       Remark: remark,
-      Pin: pin,
     }),
     onSuccess: (res) => {
       if (!res.ok) { toast.error(res.message || 'The collection could not be recorded.'); return; }
@@ -371,7 +669,8 @@ function CollectionModal({ row, onClose, onDone }: { row: Row; onClose: () => vo
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const canSave = amountNum > 0 && !tooMuch && (!pinRequired || pin.length > 0) && !save.isPending;
+  const canSave = amountNum > 0 && !tooMuch && payMode !== '' && (!needsSubMode || subMode !== '')
+    && !subModesLoading && !save.isPending;
 
   return (
     <Modal open onClose={onClose} title={`Collect from ${String(getField(row, 'FirmName') || getField(row, 'UserName') || '')}`} size="md">
@@ -398,13 +697,28 @@ function CollectionModal({ row, onClose, onDone }: { row: Row; onClose: () => vo
           autoFocus
         />
 
-        <Select label="Received by" value={payMode} onChange={(e) => setPayMode(e.target.value)}>
-          <option value="Cash">Cash</option>
-          <option value="Bank">Bank transfer</option>
-          <option value="UPI">UPI</option>
-          <option value="Cheque">Cheque</option>
-          <option value="Other">Other</option>
+        <Select
+          label="Received by"
+          value={payMode}
+          onChange={(e) => setPayMode(e.target.value)}
+          disabled={modesLoading}
+        >
+          {modeNames.length === 0 && <option value="">{modesLoading ? 'Loading…' : 'No payment mode is set up'}</option>}
+          {modeNames.map((m) => <option key={m} value={m}>{m}</option>)}
         </Select>
+
+        {needsSubMode && (
+          <Select
+            label="Sub Mode (received in)"
+            value={subMode}
+            onChange={(e) => setSubMode(e.target.value)}
+            disabled={subModesLoading}
+            error={subMode === '' ? 'Choose where the money was received.' : undefined}
+          >
+            <option value="">— select —</option>
+            {subModeNames.map((s) => <option key={s} value={s}>{s}</option>)}
+          </Select>
+        )}
 
         <Input
           label="UTR / reference"
@@ -414,16 +728,6 @@ function CollectionModal({ row, onClose, onDone }: { row: Row; onClose: () => vo
         />
 
         <Input label="Remark" value={remark} onChange={(e) => setRemark(e.target.value)} />
-
-        {pinRequired && (
-          <Input
-            label="MPIN"
-            type="password"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            hint="Confirms this collection is yours."
-          />
-        )}
 
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -565,15 +869,6 @@ function CreditLimitModal({
         </div>
       </div>
     </Modal>
-  );
-}
-
-function Metric({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
-  return (
-    <div>
-      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</div>
-      <div className={cn('text-sm font-semibold tabular-nums', accent ? 'text-warning-600' : 'text-slate-800')}>{value}</div>
-    </div>
   );
 }
 

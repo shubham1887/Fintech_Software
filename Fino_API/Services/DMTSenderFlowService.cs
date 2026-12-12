@@ -169,7 +169,10 @@ namespace FintechApp.Services
                 var all = await _senderRepo.GetAll();
                 var sender = all.FirstOrDefault(s => s.Mobile == request.Mobile);
                 if (sender == null) return ("Sender not registered.", null);
-                if (!sender.IsOTPVerified && !await _mode.IsPayoutDmt()) return ("Sender OTP not verified.", null);
+                // Unverified and the install wants senders verified: the page offers the OTP box
+                // (resend included) instead of the beneficiary list. With OTP switched off a
+                // sender left unverified by an earlier setting is simply usable.
+                if (!sender.IsOTPVerified && await IsSenderOTPRequired()) return ("Sender OTP not verified.", null);
 
                 decimal senderLimit = await GetSenderLimit(request.ProviderID);
                 decimal displayLimit = await GetShowLimit();
@@ -271,8 +274,29 @@ namespace FintechApp.Services
                 .Replace("[OTP]", otp).Replace("{OTP}", otp)
                 .Replace("[FirmName]", firmName).Replace("{FirmName}", firmName);
 
+        /// <summary>
+        /// Key Setting <c>IsSenderOTP</c> — the operator's explicit answer to "do we OTP-verify a
+        /// new sender?". When the row exists it decides, on either rail: Value true and the row
+        /// On ⇒ an OTP is sent to the sender's mobile and must be entered before the beneficiaries
+        /// open; anything else ⇒ the sender is registered and usable at once. On a payout rail the
+        /// OTP is the platform confirming its own customer's mobile, not an upstream requirement.
+        ///
+        /// Without the row, the older behaviour stands (payout rail: no OTP; pure DMT: the DMTOTP
+        /// setting), so an install that never added it does not change.
+        /// </summary>
+        private const string SenderOtpSettingKey = "IsSenderOTP";
+
         private async Task<bool> IsSenderOTPRequired()
         {
+            var explicitSetting = await _settingRepo.GetByKey(SenderOtpSettingKey);
+            if (explicitSetting != null)
+            {
+                string v = (explicitSetting.Value ?? string.Empty).Trim();
+                return explicitSetting.IsOn
+                    && (v.Equals("true", StringComparison.OrdinalIgnoreCase) || v == "1"
+                        || v.Equals("yes", StringComparison.OrdinalIgnoreCase) || v.Equals("on", StringComparison.OrdinalIgnoreCase));
+            }
+
             // A payout rail has no remitter registration to activate: the money leaves the
             // platform's own float against the platform's own KYC. Verifying an OTP here would
             // gate a transfer on a record no rail will ever be asked about. This overrides the

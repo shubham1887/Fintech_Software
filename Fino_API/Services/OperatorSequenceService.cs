@@ -76,7 +76,7 @@ namespace FintechApp.Services
                 ServiceID = request.ServiceID,
                 OperatorID = request.OperatorID,
                 ProviderID = request.ProviderID,
-                Count = request.Count,
+                Count = Math.Max(1, request.Count),
                 DateTime = DateTime.UtcNow
             };
             await _repository.Insert(entity);
@@ -90,7 +90,7 @@ namespace FintechApp.Services
             entity.ServiceID = request.ServiceID;
             entity.OperatorID = request.OperatorID;
             entity.ProviderID = request.ProviderID;
-            entity.Count = request.Count;
+            entity.Count = Math.Max(1, request.Count);
             entity.UpdatedateTime = DateTime.UtcNow;
             await _repository.Update(entity);
             return StatusType.Ok;
@@ -259,6 +259,9 @@ namespace FintechApp.Services
                             && (r.Type ?? string.Empty).Trim().Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase))
                 .Select(r => r.ProviderID)
                 .ToHashSet();
+            // A manual-hold desk ("Pending Provider") never sends anything, so it has no reply to
+            // read and needs no rules; it is always usable as the last stop of a sequence.
+            foreach (var p in payProviders.Where(p => p.IsManualHold)) readable.Add(p.ProviderID);
 
             foreach (var op in operators)
             {
@@ -295,7 +298,9 @@ namespace FintechApp.Services
                     ProviderID = provider.ProviderID,
                     OperatorID = request.OperatorID,
                     ServiceID = request.ServiceID,
-                    Count = provider.Count,
+                    // Priority 1 is first. A negative or zero value would sort ahead of every
+                    // real priority, so it is clamped to 1.
+                    Count = Math.Max(1, provider.Count),
                     DateTime = DateTime.UtcNow,
                     UpdatedateTime = DateTime.UtcNow,
                     IsDeleted = false
@@ -404,7 +409,7 @@ namespace FintechApp.Services
                     var existing = await _repository.GetByOperatorAndProvider(request.OperatorID, provider.ProviderID);
                     if (existing != null)
                     {
-                        existing.Count = request.Count;
+                        existing.Count = Math.Max(1, request.Count);
                         existing.UpdatedateTime = DateTime.UtcNow;
                         await _repository.Update(existing);
                         continue;
@@ -414,7 +419,7 @@ namespace FintechApp.Services
                         ProviderID = provider.ProviderID,
                         OperatorID = request.OperatorID,
                         ServiceID = request.ServiceID,
-                        Count = request.Count,
+                        Count = Math.Max(1, request.Count),
                         DateTime = DateTime.UtcNow,
                         UpdatedateTime = DateTime.UtcNow,
                         IsDeleted = false

@@ -22,8 +22,10 @@ namespace FintechApp.Requests.SmsMaster
     {
         public CreateSmsMasterRequestValidator()
         {
-            RuleFor(x => x.SMSString).NotEmpty();
-            RuleFor(x => x.MethodType).NotEmpty();
+            // A gateway may carry SMS, OTP or WhatsApp - or any mix - so one URL of any kind is enough.
+            RuleFor(x => x.APIName).NotEmpty();
+            RuleFor(x => x).Must(x => !string.IsNullOrWhiteSpace(x.SMSString) || !string.IsNullOrWhiteSpace(x.SMSOTPURL) || !string.IsNullOrWhiteSpace(x.WhatsAppURL))
+                .WithMessage("Enter at least one send URL (SMS, OTP or WhatsApp).");
         }
     }
 }

@@ -10,6 +10,7 @@ import { ProtectedRoute } from '@/routes/ProtectedRoute';
 import { AdminRoute } from '@/routes/AdminRoute';
 import { AppShell } from '@/components/layout/AppShell';
 import { BrandLoading } from '@/components/ui/BrandMark';
+import { MpinPromptHost } from '@/features/security/MpinPrompt';
 import LoginPage from '@/pages/LoginPage';
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
 import RegisterPage from '@/pages/RegisterPage';
@@ -46,6 +47,8 @@ export default function App() {
           <AuthProvider>
             <UISettingsProvider>
             <ToastProvider>
+              {/* One MPIN prompt for every transaction; renders nothing unless the server asks. */}
+              <MpinPromptHost />
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                   <Route path="/login" element={<LoginPage />} />

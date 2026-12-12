@@ -35,6 +35,8 @@ export function GlobalSearch() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  /** Editable only while focused — see the autofill note on the input. */
+  const [armed, setArmed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const { data: menu = [] } = useQuery({ queryKey: ['menu'], queryFn: getMenu, staleTime: 5 * 60_000 });
@@ -85,15 +87,31 @@ export function GlobalSearch() {
   return (
     <div className="relative hidden w-full max-w-md md:block">
       <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+      {/* Chrome was filling this box with the saved login mobile number: an unnamed text input
+          on a page that had a sign-in form reads to it as a username field. It is now a named
+          search field with autofill switched off and the password managers' ignore hints, and
+          it stays read-only until it is actually focused — browsers never autofill a read-only
+          field, and focusing (click or ⌘K) unlocks it before the first keystroke. */}
       <input
         ref={inputRef}
+        type="search"
+        name="console-screen-search"
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        enterKeyHint="search"
+        data-lpignore="true"
+        data-1p-ignore="true"
+        data-form-type="other"
+        readOnly={!armed}
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
           setOpen(true);
         }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onFocus={() => { setArmed(true); setOpen(true); }}
+        onBlur={() => { setArmed(false); setTimeout(() => setOpen(false), 120); }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
@@ -109,7 +127,7 @@ export function GlobalSearch() {
           }
         }}
         placeholder="Search screens, reports, settings…"
-        className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50/80 pl-9 pr-12 text-sm text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-brand-400 focus:bg-white focus:ring-2 focus:ring-brand-500/20"
+        className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50/80 pl-9 pr-12 [&::-webkit-search-cancel-button]:hidden text-sm text-slate-700 outline-none transition-colors placeholder:text-slate-400 focus:border-brand-400 focus:bg-white focus:ring-2 focus:ring-brand-500/20"
       />
       <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400 lg:block">
         ⌘K

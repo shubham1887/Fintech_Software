@@ -45,6 +45,31 @@ namespace FintechApp.Services
 
         // ── Which banks are ours ────────────────────────────────────────────────────────────
 
+        public async Task<object> GetParties()
+        {
+            var providers = await _context.ProviderMasters.AsNoTracking()
+                .Where(p => !p.IsDelete && p.IsActive)
+                .OrderBy(p => p.ProviderName)
+                .Select(p => new { p.ProviderID, p.ProviderName })
+                .ToListAsync();
+            var users = await _context.UserMasters.AsNoTracking()
+                .Where(u => u.IsActive)
+                .OrderBy(u => u.FirmName)
+                .Select(u => new { UserID = u.UserMasterID, u.FirmName, u.PersonName, Code = u.AliasName })
+                .Take(5000)
+                .ToListAsync();
+            return new
+            {
+                Providers = providers,
+                Users = users.Select(u => new
+                {
+                    u.UserID,
+                    Name = !string.IsNullOrWhiteSpace(u.FirmName) ? u.FirmName : (u.PersonName ?? string.Empty),
+                    Code = u.Code ?? string.Empty,
+                }),
+            };
+        }
+
         public async Task<BankConfigView> GetBanks()
         {
             var view = new BankConfigView();
@@ -644,6 +669,8 @@ namespace FintechApp.Services
                 line.DuplicateOfLineID = 0;
                 line.DuplicateReason = string.Empty;
             }
+
+            if (request.Note != null) line.UserNote = Trim(request.Note.Trim(), 300);
 
             line.UpdatedateTime = DateTime.UtcNow;
             await _context.SaveChangesAsync();

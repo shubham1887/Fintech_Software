@@ -184,8 +184,10 @@ namespace FintechApp.Services
             StateName = u.State?.StateName ?? string.Empty,
             StateID = u.StateID,
             GSTNo = u.GSTNo ?? string.Empty,
-            PANNo = u.PANNo ?? string.Empty,
-            AadharNo = u.AadharNo ?? string.Empty,
+            // Shown in full to the person themselves and to admin / support / accounts; anyone else
+            // (an upline looking at their network) sees the last four characters.
+            PANNo = FintechApp.Security.ViewerMask.Identity(u.PANNo, u.UserMasterID),
+            AadharNo = FintechApp.Security.ViewerMask.Identity(u.AadharNo, u.UserMasterID),
             WhatsAppNumber = u.WhatsAppNumber ?? string.Empty,
             IsActive = u.IsActive,
             IsDeleted = u.IsDeleted,
@@ -269,6 +271,12 @@ namespace FintechApp.Services
                 return "Firm name is required.";
             if (request.UserTypeID <= 0)
                 return "Please select a valid user type.";
+
+            request.PANNo = request.PANNo?.Trim().ToUpperInvariant() ?? string.Empty;
+            string? fieldError = ValidateUserFields(request.FirmName, request.PersonName, request.EmailID,
+                request.CityName, request.Pincode, request.GSTNo, request.PANNo, checkPan: true,
+                request.AadharNo, request.WhatsAppNumber);
+            if (fieldError != null) return fieldError;
 
             // ---- Who may create what, and under whom -------------------------------------
             // Add User used to take the role and the ParentID straight off the form: a
@@ -506,6 +514,50 @@ namespace FintechApp.Services
             [UserTypeCode.Accountant] = new[] { UserTypeCode.Admin },
         };
 
+        private static readonly System.Text.RegularExpressions.Regex PanFormat =
+            new("^[A-Z]{5}[0-9]{4}[A-Z]$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// The user form's text fields checked against the UserMasters columns BEFORE saving.
+        ///
+        /// Nothing checked them, so a value longer than its column (a 15-character GSTIN typed into
+        /// the 10-character PAN box) reached SaveChanges, SQL refused it ("String or binary data
+        /// would be truncated") and the user only saw "Exception occurred" with no hint what to fix.
+        ///
+        /// PAN is checked for its format (ABCDE1234F). <paramref name="checkPan"/> is false when an
+        /// edit sends back the PAN the user already has, so the few older records whose PAN is not
+        /// in that format can still be edited without retyping it.
+        /// Returns null when everything fits, otherwise the message to show.
+        /// </summary>
+        internal static string? ValidateUserFields(
+            string? firmName, string? personName, string? emailID, string? cityName, string? pincode,
+            string? gstNo, string? panNo, bool checkPan, string? aadharNo, string? whatsAppNumber)
+        {
+            if (checkPan && !string.IsNullOrWhiteSpace(panNo))
+            {
+                string pan = panNo.Trim().ToUpperInvariant();
+                if (!PanFormat.IsMatch(pan))
+                {
+                    // A GSTIN carries the PAN in characters 3-12; that is the usual mix-up.
+                    if (pan.Length == 15 && PanFormat.IsMatch(pan.Substring(2, 10)))
+                        return $"PAN number looks like a GST number. Enter only the 10-character PAN ({pan.Substring(2, 10)}), and the GST number in the GST field.";
+                    return "Please enter a valid 10-character PAN number (e.g. ABCDE1234F).";
+                }
+            }
+
+            static bool TooLong(string? value, int max) => (value?.Trim().Length ?? 0) > max;
+
+            if (TooLong(gstNo, 15)) return "GST number cannot be longer than 15 characters.";
+            if (TooLong(aadharNo, 16)) return "Aadhaar number cannot be longer than 16 characters.";
+            if (TooLong(firmName, 100)) return "Firm name cannot be longer than 100 characters.";
+            if (TooLong(personName, 200)) return "Person name cannot be longer than 200 characters.";
+            if (TooLong(emailID, 70)) return "Email address cannot be longer than 70 characters.";
+            if (TooLong(cityName, 100)) return "City name cannot be longer than 100 characters.";
+            if (TooLong(pincode, 100)) return "Pincode is too long.";
+            if (TooLong(whatsAppNumber, 21)) return "WhatsApp number cannot be longer than 21 characters.";
+            return null;
+        }
+
         /// <summary>
         /// Which roles each tier may CREATE from Add User.
         ///
@@ -585,6 +637,18 @@ namespace FintechApp.Services
 
             var user = await _userRepository.GetUserById(request.TargetUserID);
             if (user == null) return Messages.UserMessages.UserNotFound;
+
+            // Masked values are never stored (see below), so they are not checked either; a PAN the
+            // user already has passes as it is.
+            bool panChanged = !string.IsNullOrWhiteSpace(request.PANNo)
+                && !FintechApp.Security.ViewerMask.IsMasked(request.PANNo)
+                && !string.Equals(request.PANNo.Trim(), user.PANNo?.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (panChanged) request.PANNo = request.PANNo.Trim().ToUpperInvariant();
+            string? fieldError = ValidateUserFields(request.FirmName, request.PersonName, request.EmailID,
+                request.CityName, request.Pincode, request.GSTNo, request.PANNo, panChanged,
+                FintechApp.Security.ViewerMask.IsMasked(request.AadharNo) ? null : request.AadharNo,
+                request.WhatsAppNumber);
+            if (fieldError != null) return fieldError;
 
             // Snapshot of every editable field BEFORE the edit, so the change history can record
             // what actually changed rather than "the record was saved". Taken as text because that
@@ -681,8 +745,10 @@ namespace FintechApp.Services
             if (!string.IsNullOrWhiteSpace(request.Pincode)) user.Pincode = request.Pincode;
             if (request.StateID.HasValue) user.StateID = request.StateID;
             if (!string.IsNullOrWhiteSpace(request.GSTNo)) user.GSTNo = request.GSTNo;
-            if (!string.IsNullOrWhiteSpace(request.PANNo)) user.PANNo = request.PANNo;
-            if (!string.IsNullOrWhiteSpace(request.AadharNo)) user.AadharNo = request.AadharNo;
+            // A masked value is what a non-admin viewer was SHOWN, coming back unchanged from the
+            // edit form - never something to store.
+            if (!string.IsNullOrWhiteSpace(request.PANNo) && !FintechApp.Security.ViewerMask.IsMasked(request.PANNo)) user.PANNo = request.PANNo;
+            if (!string.IsNullOrWhiteSpace(request.AadharNo) && !FintechApp.Security.ViewerMask.IsMasked(request.AadharNo)) user.AadharNo = request.AadharNo;
             if (!string.IsNullOrWhiteSpace(request.WhatsAppNumber)) user.WhatsAppNumber = request.WhatsAppNumber;
             // AliasName holds the auto-generated User Code and is deliberately NOT editable here.
             // A record that predates auto-generation (or had its role changed) is given the code
@@ -1528,7 +1594,7 @@ namespace FintechApp.Services
             if (user.ParentID.HasValue)
             {
                 var parent = await _userRepository.GetUserById(user.ParentID.Value);
-                parentName = parent?.FirmName ?? string.Empty;
+                parentName = PartyName.Of(parent);
                 parentMobile = parent?.MobileNumber ?? string.Empty;
                 parentUserTypeID = parent?.UserTypeID ?? 0;
             }
@@ -1723,7 +1789,7 @@ namespace FintechApp.Services
                 string parentName = string.Empty, parentMobile = string.Empty;
                 if (u.ParentID.HasValue && byId.TryGetValue(u.ParentID.Value, out var parent))
                 {
-                    parentName = !string.IsNullOrWhiteSpace(parent.FirmName) ? parent.FirmName : parent.PersonName;
+                    parentName = PartyName.Of(parent);
                     parentMobile = parent.MobileNumber ?? string.Empty;
                 }
                 var vm = MapToDetail(u, parentName, parentMobile);

@@ -79,6 +79,15 @@ namespace FintechApp.Interfaces.Services
         /// </summary>
         Task<string> SetCreditLimit(int userID, decimal maxOutstanding);
 
+        /// <summary>Key Setting CashCollectionSelectedUsersOnly: only admin-picked users have the facility.</summary>
+        Task<bool> IsSelectedUsersOnly();
+
+        /// <summary>Whether this user has the cash-collection facility right now.</summary>
+        Task<bool> IsUserEnabled(int userID);
+
+        /// <summary>Admin grants / withdraws one user's cash-collection facility.</summary>
+        Task<string> SetUserEnabled(int userID, bool enabled);
+
         /// <summary>
         /// Sends the credit/debit message for a posting that was made with
         /// <see cref="OutstandingPosting.SuppressMessage"/> set.

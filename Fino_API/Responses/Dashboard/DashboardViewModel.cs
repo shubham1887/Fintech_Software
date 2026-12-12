@@ -32,6 +32,9 @@ namespace FintechApp.Responses.Dashboard
         public int TotalUserCommissionCount { get; set; }
         public decimal AdminCommissionProfit { get; set; }
         public decimal AdminSurchargeProfit { get; set; }
+        /// <summary>The day's profit net of GST on both sides - the Profit &amp; Loss figure.
+        /// Commission + surcharge profit above are the margin BEFORE GST.</summary>
+        public decimal AdminNetProfit { get; set; }
         public decimal RofferComm { get; set; }
         public decimal RofferTotal { get; set; }
         public string RofferPer { get; set; } = "0";

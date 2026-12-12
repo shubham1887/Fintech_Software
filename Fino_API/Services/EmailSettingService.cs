@@ -52,7 +52,7 @@ namespace FintechApp.Services
             if (entity == null) return Messages.EmailSettingMessages.NotFound;
 
             entity.Email = request.Email;
-            entity.Password = request.Password;
+            if (!string.IsNullOrWhiteSpace(request.Password)) entity.Password = request.Password;
             entity.HostName = request.HostName;
             entity.Port = request.Port;
             entity.IsSSL = request.IsSSL;

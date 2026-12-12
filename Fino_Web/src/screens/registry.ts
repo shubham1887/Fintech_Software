@@ -133,8 +133,23 @@ const SUBMODE_DETAILS = [
   { key: 'QRCode', label: 'UPI / QR' },
 ];
 
+// Who funds and credit may be aimed at: the caller's DIRECT downline (Users/SelectFundTargets
+// decides, from the signed token). The user list's "Fund transfer" adds the user it was opened for.
+const FUND_TARGET_SELECT = (name: string, label: string): FieldDef => ({
+  name,
+  label,
+  type: 'select',
+  required: true,
+  searchable: true,
+  optionsEndpoint: 'Users/SelectFundTargets',
+  optionsPayload: {},
+  optionValue: 'UserMasterID',
+  optionLabel: 'FirmName',
+  optionSublabel: ['UserType', 'MobileNumber', 'ParentName'],
+});
+
 const FUND_TRANSFER_FIELDS: FieldDef[] = [
-  USER_SELECT('ReceiverID', 'Transfer to user'),
+  FUND_TARGET_SELECT('ReceiverID', 'Transfer to user'),
   WALLET_SELECT('Wallet', 'Which wallet to debit / credit'),
   {
     name: 'ModeID', label: 'Mode', type: 'select', required: true,
@@ -272,8 +287,9 @@ const DOWNLINE_SELECT = (name: string, label: string): FieldDef => ({
   label,
   type: 'select',
   required: true,
-  optionsEndpoint: 'Users/SelectDownlinForDropDown',
-  optionsPayload: GENERIC_LIST,
+  // Direct downline only (the server widens it for a caller without the cash-collection book).
+  optionsEndpoint: 'Users/SelectFundTargets',
+  optionsPayload: {},
   optionValue: 'UserID',
   optionLabel: 'FirmName',
   searchable: true,
@@ -423,22 +439,14 @@ export const SCREENS: ScreenDef[] = [
 
   // â”€â”€ Masters / settings â€” read-only lists (GetAll) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   { path: '/Complaints', title: 'Complaints', kind: 'custom', component: 'complaints', subtitle: 'Resolve user complaints with an outcome and remark' },
+  // A bespoke register rather than the generic CRUD grid: the grid printed the API's raw fields,
+  // and a slab only makes sense next to its owner, its users and what it prices.
   {
     path: '/Slabs',
     title: 'Commission Slabs',
-    kind: 'crud',
+    kind: 'custom',
+    component: 'slabMaster',
     subtitle: 'Create and manage commission slabs',
-    crud: {
-      idField: 'SlabMasterID',
-      list: { endpoint: 'Slabs/GetAll' },
-      create: { endpoint: 'Slabs/Create', fields: [{ name: 'SlabName', label: 'Slab Name', type: 'text', required: true, colSpan: 2 }, { name: 'IsActive', label: 'Active', type: 'checkbox', defaultValue: true }], successMessage: 'Slab created.' },
-      update: { endpoint: 'Slabs/Update', mode: 'object', fields: [{ name: 'SlabName', label: 'Slab Name', type: 'text', required: true }, { name: 'IsActive', label: 'Active', type: 'checkbox' }], successMessage: 'Slab updated.' },
-      remove: { endpoint: 'Slabs/Delete', successMessage: 'Slab deleted.' },
-      links: [
-        { label: 'Commission', to: (r) => `/s/Slabs/Commission?id=${r.SlabMasterID}&name=${encodeURIComponent(String(r.SlabName ?? ''))}` },
-        { label: 'Assign', to: () => `/s/Slabs/Assign` },
-      ],
-    },
   },
   { path: '/Slabs/Commission', title: 'Slab Commission', kind: 'custom', component: 'slabCommission', subtitle: 'Per-operator commission rates' },
   // Operators / API
@@ -701,7 +709,7 @@ export const SCREENS: ScreenDef[] = [
   },
   // Sliders, Service-wise Sliders and Menus are gone: banners are edited on Website Pages and
   // the menu from Menu Visibility; the three read-only dumps only invited edits in the wrong place.
-  list('/DMTBankSetting', 'DMT Banks', 'DMTBank/GetAll'),
+  { path: '/DMTBankSetting', title: 'DMT Bank Settings', kind: 'custom', component: 'dmtBanks', subtitle: 'Banks available for money-transfer beneficiaries' },
   list('/VirtualAccountSetting', 'Virtual Accounts', 'VirtualAccountMaster/GetAll'),
   // Which of the product's screens this install puts on the sidebar. Menu-only: it never changes
   // who may call an endpoint, which stays the server access policy's job.
@@ -763,6 +771,7 @@ export const SCREENS: ScreenDef[] = [
     },
   },
   { path: '/LoginHistory', title: 'Login History', kind: 'custom', component: 'loginHistory', subtitle: 'Successful sign-ins by user, channel and date' },
+  { path: '/UserLocations', title: 'User Locations', kind: 'custom', component: 'userLocations', subtitle: 'Where each user is now — last known position, live trail and who has location switched off' },
   { path: '/HoldReport', title: 'Balance Hold Report', kind: 'txn', txn: HOLD_REPORT, subtitle: 'Every balance hold and release — wallet, amount, who did it and why' },
   list('/ViewAgentOnboarding', 'User Onboarding', 'OnboardingUser/GetAll'),
   // The sale invoices themselves, as bills that can be opened and printed. This row used to
@@ -776,8 +785,13 @@ export const SCREENS: ScreenDef[] = [
   { path: '/Search', title: 'Search', kind: 'txn', txn: SEARCH_REPORT, subtitle: 'Find a transaction by ID, number or reference' },
 
   // Pending
-  { path: '/Pending', title: 'Pending Recharge', kind: 'custom', component: 'pendingRecharge', subtitle: 'Recharges awaiting confirmation — check, resend, success or refund' },
-  { path: '/PendingDmt', title: 'Pending DMT', kind: 'custom', component: 'pendingDmt', subtitle: 'Money transfers awaiting confirmation — check, resend, hold, success or refund' },
+  // Neither is a menu row of its own: they are the Recharge and DMT queues of the Pending Queues
+  // hub, so whoever may open the hub (admin, support) may open these. The work-queue strip in the
+  // header links straight here; without the parent its Recharge/DMT icons opened "No access".
+  { path: '/Pending', title: 'Pending Recharge', kind: 'custom', component: 'pendingRecharge', subtitle: 'Recharges awaiting confirmation — check, resend, success or refund',
+    parent: '/PendingQueues' },
+  { path: '/PendingDmt', title: 'Pending DMT', kind: 'custom', component: 'pendingDmt', subtitle: 'Money transfers awaiting confirmation — check, resend, hold, success or refund',
+    parent: '/PendingQueues' },
   { path: '/PendingRecon', title: 'Pending Reconciliation', kind: 'txn', txn: PENDING_RECHARGE, subtitle: 'Transactions still awaiting a final status' },
   // The hub. One page per SERVICE KIND, built from what the install sells, so bill payments and
   // electricity stop being invisible when they stick.
@@ -879,6 +893,7 @@ export const SCREENS: ScreenDef[] = [
   // Whether a commission is inclusive or exclusive of GST, what the tax is charged on, and
   // whether TDS is deducted. These were literals in the code until now.
   { path: '/CommissionTax', title: 'Commission Tax', kind: 'custom', component: 'commissionTax', subtitle: 'Inclusive or exclusive, on the commission or the whole amount, and whether TDS is deducted' },
+  { path: '/ProviderTax', title: 'Provider Tax & Invoice', kind: 'custom', component: 'providerTax', subtitle: 'TDS a provider deducts from our commission, and the monthly GST invoice we raise on it' },
   // How much TDS comes off a commission and whose — per user, per role, per service, or for the
   // whole platform, as a percentage or a flat figure. Admin and the accountant both set these.
   { path: '/TdsSetting', title: 'TDS Setting', kind: 'custom', component: 'tdsSetting', subtitle: 'Who loses how much TDS on a commission — and try a figure before a month is deducted on it' },
@@ -929,7 +944,7 @@ export const SCREENS: ScreenDef[] = [
   { path: '/UserWiseDMTRangeReport', title: 'DMT Range by User', kind: 'txn', txn: USER_DMT_RANGE, subtitle: 'DMT totals by amount range, per user' },
   { path: '/RangeWiseRecharge', title: 'Recharge by Range', kind: 'txn', txn: RANGEWISE_RECHARGE, subtitle: 'Recharge totals by amount range' },
   { path: '/ServiceChargeDeductionReport', title: 'Service Charges', kind: 'txn', txn: SERVICE_CHARGE_DEDUCTION, subtitle: 'Service charge deductions by user' },
-  { path: '/OperatorWiseUserWiseReport', title: 'Operator Sale by User', kind: 'txn', txn: OPERATOR_USER_REPORT, subtitle: 'Daily sale by service' },
+  { path: '/OperatorWiseUserWiseReport', title: 'Operator Sale by User', kind: 'txn', txn: OPERATOR_USER_REPORT, subtitle: 'Sale by date, service, operator and user' },
   { path: '/UserWiseServiceSellReport', title: 'Daily Sale Comparison', kind: 'txn', txn: USER_SERVICE_SELL, subtitle: 'Yesterday vs today sale, per user' },
   { path: '/PayoutBeneficiaryReport', title: 'Payout Beneficiaries', kind: 'txn', txn: PAYOUT_BENEFICIARY, subtitle: 'Bank beneficiaries registered for payouts' },
   { path: '/ProviderWisePerformanceGraph', title: 'Provider Performance', kind: 'custom', component: 'providerPerformance', subtitle: 'Success-rate performance by provider' },
@@ -981,9 +996,7 @@ export const SCREENS: ScreenDef[] = [
   },
 
   // Operators
-  form('/Operators/Add', 'Add Operator', 'Operator/Create', OPERATOR_CREATE, {
-    subtitle: 'Create a new operator', submitLabel: 'Create operator', successMessage: 'Operator created.',
-  }),
+  { path: '/Operators/Add', title: 'Add Operator', kind: 'custom', component: 'addOperator', subtitle: 'Create a new operator' },
 
   // API
   { path: '/UserwiseSequenceIndex', title: 'User-wise Routing', kind: 'custom', component: 'userwiseSequence', subtitle: 'Per-user provider sequence overrides' },
@@ -1035,84 +1048,28 @@ export const SCREENS: ScreenDef[] = [
     },
   },
   { path: '/ProvidersSequence', title: 'Provider Routing', kind: 'custom', component: 'providerSequence', subtitle: 'Operator-wise provider switching priority' },
+  // DMT Range Routing: amount bands pinned to one DMT gateway. A bespoke screen (inline editing,
+  // coverage map, route tester) - the generic CRUD offered every provider and edited in a popup.
   {
     path: '/RangeWiseSequence',
     title: 'DMT Range Routing',
-    kind: 'crud',
-    subtitle: 'Send transfers through a different provider depending on the amount',
-    crud: {
-      idField: 'RangeWiseSequenceID',
-      list: { endpoint: 'RangeWiseSequence/GetAll' },
-      columns: [
-        { key: 'ServiceName', label: 'Service' },
-        { key: 'OperatorName', label: 'Operator' },
-        { key: 'FromAmount', label: 'From (₹)' },
-        { key: 'ToAmount', label: 'To (₹)' },
-        { key: 'ProviderName', label: 'Routed through' },
-        { key: 'UpdatedateTime', label: 'Updated' },
-      ],
-      create: {
-        endpoint: 'RangeWiseSequence/Create',
-        fields: [
-          {
-            name: 'ServiceID', label: 'Service', type: 'select', required: true,
-            optionsEndpoint: 'Service/GetAll', optionsPayload: LIST_PAGE,
-            optionValue: 'ServiceID', optionLabel: 'Name',
-            // DMT only: this is the DMT range routing, so the recharge, BBPS and AEPS services
-            // (and their operators, which cascade from here) are not offered.
-            optionsFilter: { keys: ['Name', 'ServiceCategory', 'ReportKind'], pattern: 'dmt|money ?transfer' },
-            hint: 'Money transfer only',
-          },
-          {
-            name: 'OperatorID', label: 'Operator', type: 'select', required: true,
-            optionsEndpoint: 'Operator/GetAll', optionsPayload: ADMIN_LIST_PAGE,
-            dependsOn: 'ServiceID', optionsPayloadKey: 'ServiceID',
-            optionValue: 'OperatorID', optionLabel: 'OperatorName',
-          },
-          { name: 'FromAmount', label: 'From amount (₹)', type: 'number', required: true },
-          { name: 'ToAmount', label: 'To amount (₹)', type: 'number', required: true },
-          {
-            name: 'ProviderID', label: 'Route through provider', type: 'select', required: true,
-            optionsEndpoint: 'ProviderMaster/GetAll', optionsPayload: GENERIC_LIST,
-            optionValue: 'ProviderID', optionLabel: 'ProviderName', colSpan: 2,
-            hint: 'Ranges for one operator may not overlap — the server rejects a clash',
-          },
-        ],
-        successMessage: 'Range added.',
-      },
-      update: {
-        endpoint: 'RangeWiseSequence/Update',
-        mode: 'object',
-        fields: [
-          {
-            name: 'ServiceID', label: 'Service', type: 'select', required: true,
-            optionsEndpoint: 'Service/GetAll', optionsPayload: LIST_PAGE,
-            optionValue: 'ServiceID', optionLabel: 'Name',
-            optionsFilter: { keys: ['Name', 'ServiceCategory', 'ReportKind'], pattern: 'dmt|money ?transfer' },
-          },
-          {
-            name: 'OperatorID', label: 'Operator', type: 'select', required: true,
-            optionsEndpoint: 'Operator/GetAll', optionsPayload: ADMIN_LIST_PAGE,
-            optionValue: 'OperatorID', optionLabel: 'OperatorName',
-          },
-          { name: 'FromAmount', label: 'From amount (₹)', type: 'number', required: true },
-          { name: 'ToAmount', label: 'To amount (₹)', type: 'number', required: true },
-          {
-            name: 'ProviderID', label: 'Route through provider', type: 'select', required: true,
-            optionsEndpoint: 'ProviderMaster/GetAll', optionsPayload: GENERIC_LIST,
-            optionValue: 'ProviderID', optionLabel: 'ProviderName', colSpan: 2,
-          },
-        ],
-        successMessage: 'Range updated.',
-      },
-      remove: { endpoint: 'RangeWiseSequence/Delete', successMessage: 'Range deleted.' },
-    },
+    kind: 'custom',
+    component: 'dmtRangeRouting',
+    subtitle: 'Send each money transfer through a chosen DMT gateway based on its amount',
   },
   // Setting
   list('/SupportAccess', 'Support Access', 'SupportUser/GetAll', 'Support-user access'),
   // App Alert — a bespoke composer, not a generic form. The generic version's single
   // "Audience" dropdown had no default, and a blank audience meant "everybody on the
   // platform"; see AlertComposerScreen.
+  // WhatsApp Inbox — the operator's linked WhatsApp number (see features/whatsapp).
+  {
+    path: '/WhatsApp',
+    title: 'WhatsApp Inbox',
+    kind: 'custom',
+    component: 'whatsapp',
+    subtitle: 'Chat with customers from the linked business WhatsApp number',
+  },
   {
     path: '/PushNotifications',
     title: 'Broadcast Alert',

@@ -304,5 +304,42 @@ namespace FintechApp.Controllers
 
             return ResponseProcess.GetSuccessResponse(JsonConvert.SerializeObject("This account now uses the network default credit limit."));
         }
+
+        /// <summary>
+        /// Gives (or withdraws) one user's cash-collection facility: whether they may take funds on
+        /// credit from their direct upline. Admin-only — the same owner as the credit limit.
+        /// Withdrawing it never touches what is already owed; it only stops further credit.
+        /// </summary>
+        [HttpPost("SetAccess")]
+        [JwtAuthorization(UserTypeCode.Admin)]
+        public async Task<APIResponse> SetAccess([FromForm] APIRequest apiRequest)
+        {
+            SetCashCollectionAccessRequest? mainRequest;
+            KeyDataModel? keyDataModel;
+            try
+            {
+                mainRequest = JsonConvert.DeserializeObject<SetCashCollectionAccessRequest>(_encryptDecrypt.Decrypt(apiRequest.Request));
+                keyDataModel = JsonConvert.DeserializeObject<KeyDataModel>(_encryptDecrypt.Decrypt(apiRequest.KeyData));
+            }
+            catch (Exception ex)
+            {
+                _logger.Write(ex);
+                return ResponseProcess.GetFailResponse(Messages.Common.Message.ExceptionOccured);
+            }
+
+            if (mainRequest == null || keyDataModel == null)
+                return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
+
+            string fail = keyDataModel.IsValidModalState();
+            if (!fail.EqualsIgnoreCase(StatusType.Ok))
+                return ResponseProcess.GetFailResponse(fail);
+
+            string failureMessage = await _outstanding.SetUserEnabled(mainRequest.UserID, mainRequest.Enabled);
+            if (!failureMessage.EqualsIgnoreCase(StatusType.Ok))
+                return ResponseProcess.GetFailResponse(failureMessage);
+
+            return ResponseProcess.GetSuccessResponse(JsonConvert.SerializeObject(
+                mainRequest.Enabled ? "Cash collection enabled for this user." : "Cash collection disabled for this user."));
+        }
     }
 }

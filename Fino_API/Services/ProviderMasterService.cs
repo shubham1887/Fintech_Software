@@ -53,6 +53,7 @@ namespace FintechApp.Services
                 DMTBalance = request.DMTBalance,
                 ResponseGroupID = request.ResponseGroupID,
                 IsRealAPI = request.IsRealAPI,
+                IsManualHold = request.IsManualHold,
                 LoginID = request.LoginID,
                 Token = request.Token,
                 SupportNumber = request.SupportNumber,
@@ -102,6 +103,10 @@ namespace FintechApp.Services
                 case "ISREALAPI":
                     if (!bool.TryParse(request.NewValue, out bool isRealApi)) return ProviderMasterMessages.InvalidValue;
                     entity.IsRealAPI = isRealApi;
+                    break;
+                case "ISMANUALHOLD":
+                    if (!bool.TryParse(request.NewValue, out bool isManualHold)) return ProviderMasterMessages.InvalidValue;
+                    entity.IsManualHold = isManualHold;
                     break;
                 case "RECHARGEBALANCE":
                     if (!decimal.TryParse(request.NewValue, out decimal rechargeBal)) return ProviderMasterMessages.InvalidValue;
@@ -160,6 +165,7 @@ namespace FintechApp.Services
             DMTBalance = x.DMTBalance,
             ResponseGroupID = x.ResponseGroupID,
             IsRealAPI = x.IsRealAPI,
+            IsManualHold = x.IsManualHold,
             LoginID = x.LoginID,
             Token = x.Token,
             SupportNumber = x.SupportNumber,

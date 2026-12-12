@@ -30,7 +30,7 @@ interface Filters {
 
 function defaultFilters(): Filters {
   return {
-    fromDate: apiDate(subDays(new Date(), 30)),
+    fromDate: apiDate(new Date()),
     toDate: apiDate(new Date()),
     userId: '',
     through: '',

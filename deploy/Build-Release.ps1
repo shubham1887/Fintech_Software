@@ -40,6 +40,11 @@ param(
     # (tools\new-client.ps1 adds it). Needs a JDK and the Android SDK on THIS machine - the APK is
     # baked with the client's portal address, so it cannot be built on the customer's server.
     [string] $AndroidClient,
+    # Every APK build gets the next versionCode (and patch version) in clients.json, because
+    # that number is how the installed apps learn an update exists (<portal>/app/version.json).
+    # Two builds with the same number = the second one never reaches anybody. Pass this only to
+    # rebuild the exact same version on purpose.
+    [switch] $KeepAndroidVersion,
     # win-x64 covers Windows Server 2016+. linux-x64 is for the Docker path.
     [ValidateSet('win-x64', 'linux-x64')]
     [string] $Runtime = 'win-x64'
@@ -249,6 +254,25 @@ if ($AndroidClient) {
         Write-Host ("      copy the APK to  deploy\prebuilt-apk\{0}.apk  and build the release again" -f $AndroidClient) -ForegroundColor DarkGray
     } else {
         $flavour = (Get-Culture).TextInfo.ToTitleCase($AndroidClient)
+
+        if (-not $KeepAndroidVersion) {
+            # Next version, written back to clients.json BEFORE the build so Gradle bakes it in.
+            $registryJson = Get-Content $registry -Raw | ConvertFrom-Json
+            $entry = $registryJson.clients | Where-Object { $_.id -eq $AndroidClient } | Select-Object -First 1
+            $oldCode = if ($entry.versionCode) { [int]$entry.versionCode } else { [int]$registryJson.defaults.versionCode }
+            $oldName = if ($entry.versionName) { [string]$entry.versionName } else { [string]$registryJson.defaults.versionName }
+            $parts = @($oldName -split '\.' | ForEach-Object { [int]($_ -replace '\D', '') })
+            while ($parts.Count -lt 3) { $parts += 0 }
+            $parts[$parts.Count - 1]++
+            $newName = $parts -join '.'
+            $newCode = $oldCode + 1
+            $entry | Add-Member -NotePropertyName versionCode -NotePropertyValue $newCode -Force
+            $entry | Add-Member -NotePropertyName versionName -NotePropertyValue $newName -Force
+            [System.IO.File]::WriteAllText($registry, ($registryJson | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+            Write-Host ("  app version {0} ({1})  ->  {2} ({3})  - commit Fino_Android\whitelabel\clients.json" -f `
+                $oldName, $oldCode, $newName, $newCode) -ForegroundColor DarkGray
+        }
+
         Invoke-Tool -What "Building the $AndroidClient APK" -WorkingDirectory $androidRoot `
                     -Command ".\gradlew.bat assemble${flavour}Release --console=plain -q" | Out-Null
 
@@ -306,6 +330,8 @@ $shipped = @(
     'Set-Branding.ps1',
     # The IIS route out of the same package: lays this build out as two sites and configures both.
     'Configure-Split.ps1',
+    # A new APK on its own, without a full release: publishes it and tells every phone to update.
+    'Publish-AndroidApp.ps1',
     'INSTALL.txt',
     'SPLIT-DEPLOY.txt',
     'ANDROID-AND-PUSH.txt'
@@ -368,6 +394,25 @@ $uiWebConfig = @'
              release and the previous API address after an update. This is the SITE-WIDE default;
              assets/ overrides it in the <location> below. -->
         <add name="Cache-Control" value="no-cache" />
+        <!-- Security headers for the panel. (When the API serves the panel itself these come from
+             the API - Security/SecuritySetup.cs - and the two lists are kept the same.)
+             The Content-Security-Policy is written for what the bundle actually loads: its own
+             hashed script and CSS, Google Fonts, images and API calls on any host (the API's
+             address is only known at run time, from config.json), blob:/data: for receipts and
+             downloads, and map / video embeds on the public site. No inline script, no eval. -->
+        <remove name="X-Powered-By" />
+        <remove name="X-Content-Type-Options" />
+        <add name="X-Content-Type-Options" value="nosniff" />
+        <remove name="X-Frame-Options" />
+        <add name="X-Frame-Options" value="SAMEORIGIN" />
+        <remove name="Referrer-Policy" />
+        <add name="Referrer-Policy" value="strict-origin-when-cross-origin" />
+        <remove name="Permissions-Policy" />
+        <add name="Permissions-Policy" value="geolocation=(self), camera=(self), microphone=(), payment=(), usb=(), bluetooth=(), serial=()" />
+        <remove name="Strict-Transport-Security" />
+        <add name="Strict-Transport-Security" value="max-age=31536000" />
+        <remove name="Content-Security-Policy" />
+        <add name="Content-Security-Policy" value="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' blob: data: https: http: wss: ws:; frame-src 'self' blob: data: https://www.google.com https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; media-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" />
       </customHeaders>
     </httpProtocol>
   </system.webServer>
@@ -385,6 +430,19 @@ $uiWebConfig = @'
         <customHeaders>
           <remove name="Cache-Control" />
           <add name="Cache-Control" value="public, max-age=31536000, immutable" />
+        </customHeaders>
+      </httpProtocol>
+    </system.webServer>
+  </location>
+  <!-- The Android download page (app/index.html) is one static file the installer writes, with a
+       small inline script that checks whether the APK has been uploaded yet. It gets its own
+       policy; the panel's (no inline script) would silently stop that check. -->
+  <location path="app">
+    <system.webServer>
+      <httpProtocol>
+        <customHeaders>
+          <remove name="Content-Security-Policy" />
+          <add name="Content-Security-Policy" value="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" />
         </customHeaders>
       </httpProtocol>
     </system.webServer>

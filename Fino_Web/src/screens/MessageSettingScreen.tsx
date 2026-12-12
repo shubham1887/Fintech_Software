@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquare, Plus, Pencil, Trash2, Save, Sparkles, Smartphone, Mail, KeyRound, X } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Plus, Pencil, Search, Trash2, Save, Sparkles, Smartphone, Mail, KeyRound, X } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
 import { getField } from '@/lib/row';
@@ -9,7 +9,7 @@ import { useToast } from '@/components/ui/Toast';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { Modal } from '@/components/ui/Modal';
+import { Card } from '@/components/ui/Card';
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => String(v ?? '');
@@ -182,6 +182,7 @@ export function MessageSettingScreen() {
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Draft | null>(null);
+  const [search, setSearch] = useState('');
 
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ['message-settings'],
@@ -204,6 +205,52 @@ export function MessageSettingScreen() {
     onSuccess: () => { toast.success('Event removed.'); qc.invalidateQueries({ queryKey: ['message-settings'] }); },
     onError: () => toast.error('Could not remove this event.'),
   });
+
+  /**
+   * "Active" = the event sends on at least one channel. Switching it off turns every channel off
+   * (the wording is kept); switching it on restores each channel that has wording, SMS first.
+   */
+  const activeMut = useMutation({
+    mutationFn: (d: Draft) => apiPost('MessageSetting/Update', { ...d }),
+    onSuccess: (_r, d) => {
+      toast.success(`"${d.Type}" ${isActive(d) ? 'switched on' : 'switched off'}.`);
+      qc.invalidateQueries({ queryKey: ['message-settings'] });
+    },
+    onError: () => toast.error('Could not change this event.'),
+  });
+  const toggleActive = (row: Draft) => {
+    if (isActive(row)) {
+      activeMut.mutate({ ...row, IsSMS: false, IsWhatsUp: false, IsMail: false, IsOTP: false });
+    } else {
+      const sms = row.SmsMessage.trim() !== '' || (!row.WhatsUpMessage.trim() && !row.EmailMessage.trim());
+      activeMut.mutate({ ...row, IsSMS: sms, IsWhatsUp: row.WhatsUpMessage.trim() !== '', IsMail: row.EmailMessage.trim() !== '' });
+    }
+  };
+
+  /**
+   * One channel of one event, switched straight from the list. The row flips at once (optimistic)
+   * and rolls back if the save fails, so the tag always shows what the server holds.
+   */
+  type ChannelKey = 'IsSMS' | 'IsOTP' | 'IsWhatsUp' | 'IsMail';
+  const channelMut = useMutation({
+    mutationFn: (v: { row: Draft; key: ChannelKey; label: string }) =>
+      apiPost('MessageSetting/Update', { ...v.row, [v.key]: !v.row[v.key] }),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: ['message-settings'] });
+      const prev = qc.getQueryData<Draft[]>(['message-settings']);
+      qc.setQueryData<Draft[]>(['message-settings'], (list) =>
+        list?.map((r) => (r.MessageSettingID === v.row.MessageSettingID ? { ...r, [v.key]: !r[v.key] } : r)));
+      return { prev };
+    },
+    onSuccess: (_r, v) => toast.success(`"${v.row.Type}" ${v.label} ${v.row[v.key] ? 'off' : 'on'}.`),
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) qc.setQueryData(['message-settings'], ctx.prev);
+      toast.error('Could not change this channel.');
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['message-settings'] }),
+  });
+  const channelBusy = (row: Draft, key: ChannelKey) =>
+    channelMut.isPending && channelMut.variables?.row.MessageSettingID === row.MessageSettingID && channelMut.variables.key === key;
 
   const createMut = useMutation({
     mutationFn: (d: Partial<Draft>) => apiPost('MessageSetting/Create', d),
@@ -240,10 +287,26 @@ export function MessageSettingScreen() {
     }
   };
 
+  if (adding || editing) {
+    return (
+      <EventEditor
+        draft={editing ?? { ...BLANK }}
+        saving={saveMut.isPending}
+        onCancel={() => { setAdding(false); setEditing(null); }}
+        onSave={(d) => saveMut.mutate(d)}
+      />
+    );
+  }
+
+  const q = search.trim().toLowerCase();
+  const shown = q
+    ? rows.filter((r) => `${r.Type} ${r.SmsMessage} ${r.WhatsUpMessage}`.toLowerCase().includes(q))
+    : rows;
+
   return (
-    <div className="mx-auto max-w-[1100px] space-y-4">
+    <div className="space-y-4">
       <PageHeader
-        title="Message Settings"
+        title="Message Templates"
         subtitle="SMS, WhatsApp & email templates for every event — with on/off switches"
         icon={MessageSquare}
         actions={
@@ -259,49 +322,68 @@ export function MessageSettingScreen() {
       />
 
       <div className="overflow-hidden rounded-card border border-slate-200/70 bg-white shadow-card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+          <p className="text-xs text-slate-500">
+            Placeholders like <code className="rounded bg-slate-100 px-1 font-mono">{'{Amount}'}</code> are filled in when the message is sent.
+          </p>
+          <div className="relative w-72 max-w-full">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+            <Input className="pl-9" placeholder="Search event or message…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+        </div>
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm">
+          <table className="w-full min-w-[900px] border-collapse text-sm">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80">
-                {['Event', 'Channels', 'SMS message', 'DLT template ID'].map((h) => (
-                  <th key={h} className="whitespace-nowrap px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">{h}</th>
-                ))}
-                <th className="whitespace-nowrap px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-500">Actions</th>
+              <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <th className="w-12 px-4 py-3">#</th>
+                <th className="w-52 px-4 py-3">Event name</th>
+                <th className="px-4 py-3">Message</th>
+                <th className="w-40 px-4 py-3">Channels</th>
+                <th className="w-28 px-4 py-3">Active</th>
+                <th className="w-24 px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               {isLoading ? (
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i} className="border-b border-slate-100 last:border-0">
-                    {Array.from({ length: 5 }).map((__, c) => (
+                    {Array.from({ length: 6 }).map((__, c) => (
                       <td key={c} className="px-4 py-3"><div className="h-4 w-24 animate-pulse rounded bg-slate-100" /></td>
                     ))}
                   </tr>
                 ))
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-14 text-center">
+                  <td colSpan={6} className="px-4 py-14 text-center">
                     <MessageSquare className="mx-auto size-8 text-slate-300" />
                     <p className="mt-3 text-sm text-slate-500">No message templates yet.</p>
                     <Button className="mt-4" onClick={seedDefaults} loading={seeding}><Sparkles className="size-4" /> Load default templates</Button>
                   </td>
                 </tr>
               ) : (
-                rows.map((row) => (
-                  <tr key={row.MessageSettingID} className="border-b border-slate-100 transition-colors last:border-0 even:bg-slate-50/40 hover:bg-brand-50/40">
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-800">{row.Type}</td>
+                shown.map((row, i) => (
+                  <tr key={row.MessageSettingID} className="border-b border-slate-100 align-top transition-colors last:border-0 hover:bg-brand-50/30">
+                    <td className="px-4 py-3 tabular-nums text-slate-400">{i + 1}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-800">{row.Type}</div>
+                      {row.TemplateID && <div className="mt-0.5 font-mono text-[11px] text-slate-400">DLT {row.TemplateID}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      <p className="whitespace-pre-wrap break-words leading-relaxed">
+                        {row.SmsMessage || row.WhatsUpMessage || row.EmailMessage || <span className="text-slate-300">—</span>}
+                      </p>
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1">
-                        <ChannelTag label="SMS" on={row.IsSMS} />
-                        <ChannelTag label="OTP" on={row.IsOTP} />
-                        <ChannelTag label="WhatsApp" on={row.IsWhatsUp} />
-                        <ChannelTag label="Email" on={row.IsMail} />
+                        {([['SMS', 'IsSMS'], ['OTP', 'IsOTP'], ['WhatsApp', 'IsWhatsUp'], ['Email', 'IsMail']] as const).map(([label, key]) => (
+                          <ChannelTag key={key} label={label} on={row[key]} busy={channelBusy(row, key)}
+                            onClick={() => channelMut.mutate({ row, key, label })} />
+                        ))}
                       </div>
                     </td>
-                    <td className="max-w-[26rem] px-4 py-3 text-slate-600">
-                      <span className="line-clamp-1">{row.SmsMessage || <span className="text-slate-300">—</span>}</span>
+                    <td className="px-4 py-3">
+                      <ActiveSwitch on={isActive(row)} busy={activeMut.isPending && activeMut.variables?.MessageSettingID === row.MessageSettingID} onClick={() => toggleActive(row)} />
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">{row.TemplateID || <span className="font-sans text-slate-300">—</span>}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1.5">
                         <button title="Edit" onClick={() => setEditing(row)} className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-500 hover:border-brand-300 hover:text-brand-600"><Pencil className="size-4" /></button>
@@ -316,29 +398,46 @@ export function MessageSettingScreen() {
         </div>
         {!isLoading && rows.length > 0 && (
           <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/40 px-4 py-2.5 text-xs text-slate-500">
-            <span>Showing <span className="font-semibold text-slate-700 tabular-nums">{rows.length}</span> {rows.length === 1 ? 'event' : 'events'}</span>
+            <span>Showing <span className="font-semibold text-slate-700 tabular-nums">{shown.length}</span> of {rows.length} {rows.length === 1 ? 'event' : 'events'}</span>
           </div>
         )}
       </div>
-
-      {(adding || editing) && (
-        <EventEditor
-          draft={editing ?? { ...BLANK }}
-          saving={saveMut.isPending}
-          onCancel={() => { setAdding(false); setEditing(null); }}
-          onSave={(d) => saveMut.mutate(d)}
-        />
-      )}
     </div>
   );
 }
 
-function ChannelTag({ label, on }: { label: string; on: boolean }) {
+const isActive = (d: Draft) => d.IsSMS || d.IsWhatsUp || d.IsMail;
+
+function ActiveSwitch({ on, busy, onClick }: { on: boolean; busy: boolean; onClick: () => void }) {
   return (
-    <span className={cn('inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium',
-      on ? 'border-brand-200 bg-brand-50 text-brand-700' : 'border-slate-200 bg-white text-slate-400')}>
+    <button type="button" role="switch" aria-checked={on} disabled={busy} onClick={onClick}
+      className="inline-flex items-center gap-2 text-xs font-medium disabled:opacity-60">
+      <span className={cn('relative inline-flex h-5 w-9 items-center rounded-full transition-colors', on ? 'bg-success-500' : 'bg-slate-300')}>
+        <span className={cn('inline-block size-4 rounded-full bg-white shadow transition-transform', on ? 'translate-x-4' : 'translate-x-0.5')} />
+      </span>
+      <span className={on ? 'text-success-700' : 'text-slate-500'}>{on ? 'On' : 'Off'}</span>
+    </button>
+  );
+}
+
+/** Sample values for the live preview, so the admin reads the message the way a customer will. */
+const SAMPLE: Record<string, string> = {
+  AppName: 'YourBrand', CustomerName: 'Ravi Kumar', FirmName: 'Ravi Telecom', Number: '9876543210', OTP: '482913',
+  Amount: '199.00', Balance: '4,820.50', TxnID: 'TX2611170042', Operator: 'Airtel', Date: '17-11-2026',
+  DateTime: '17-11-2026 10:42', SupportNo: '1800-000-000', Remark: 'Fund transfer', Password: '••••••',
+};
+const fill = (t: string) => t.replace(/\{(\w+)\}/g, (m, k: string) => SAMPLE[k] ?? m);
+
+/** A channel on one event: the same tag as before, now a switch — click to turn it on or off. */
+function ChannelTag({ label, on, busy, onClick }: { label: string; on: boolean; busy: boolean; onClick: () => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} disabled={busy} onClick={onClick}
+      title={`${label} is ${on ? 'on' : 'off'} — click to turn ${on ? 'off' : 'on'}`}
+      className={cn('inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-wait disabled:opacity-60',
+        on ? 'border-brand-200 bg-brand-50 text-brand-700 hover:border-brand-400'
+           : 'border-slate-200 bg-white text-slate-400 hover:border-slate-400 hover:text-slate-600')}>
       <span className={cn('size-1.5 rounded-full', on ? 'bg-success-500' : 'bg-slate-300')} /> {label}
-    </span>
+    </button>
   );
 }
 
@@ -397,8 +496,20 @@ function EventEditor({ draft, saving, onCancel, onSave }: { draft: Draft; saving
   };
 
   return (
-    <Modal open onClose={onCancel} title={d.MessageSettingID > 0 ? `Edit — ${draft.Type}` : 'Add message event'} size="lg">
-      <div className="space-y-4">
+    <>
+      <PageHeader
+        title={d.MessageSettingID > 0 ? `Edit template — ${draft.Type}` : 'Add message event'}
+        subtitle="Wording for each channel, with placeholders filled in when the message is sent"
+        icon={MessageSquare}
+        actions={
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={onCancel}><ArrowLeft className="size-4" /> Back</Button>
+            <Button size="sm" onClick={submit} loading={saving}><Save className="size-4" /> {d.MessageSettingID > 0 ? 'Save changes' : 'Add event'}</Button>
+          </div>
+        }
+      />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <Card className="space-y-4 p-5">
         <div className="grid gap-3 sm:grid-cols-2">
           <Input label={<>Event name <span className="text-danger-500">*</span></>} value={d.Type} error={err}
             placeholder="e.g. DTH Recharge Success" onChange={(e) => { set({ Type: e.target.value }); setErr(''); }} />
@@ -430,7 +541,28 @@ function EventEditor({ draft, saving, onCancel, onSave }: { draft: Draft; saving
           <Button variant="outline" onClick={onCancel} disabled={saving}><X className="size-4" /> Cancel</Button>
           <Button onClick={submit} loading={saving}><Save className="size-4" /> {d.MessageSettingID > 0 ? 'Save changes' : 'Add event'}</Button>
         </div>
+      </Card>
+
+      <div className="space-y-4">
+        <Preview title="SMS" icon={Smartphone} on={d.IsSMS} text={d.SmsMessage} />
+        <Preview title="WhatsApp" icon={MessageSquare} on={d.IsWhatsUp} text={d.WhatsUpMessage} />
+        <Preview title="Email" icon={Mail} on={d.IsMail} text={d.EmailMessage} />
       </div>
-    </Modal>
+      </div>
+    </>
+  );
+}
+
+function Preview({ title, icon: Icon, on, text }: { title: string; icon: typeof Smartphone; on: boolean; text: string }) {
+  return (
+    <Card className={cn('p-4', !on && 'opacity-60')}>
+      <div className="mb-2 flex items-center justify-between">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><Icon className="size-3.5" /> {title} preview</span>
+        <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', on ? 'bg-success-50 text-success-700' : 'bg-slate-100 text-slate-500')}>{on ? 'Sends' : 'Off'}</span>
+      </div>
+      <div className="rounded-xl bg-slate-50 px-3 py-2.5 text-sm leading-relaxed text-slate-700">
+        <p className="whitespace-pre-wrap break-words">{text.trim() ? fill(text) : <span className="text-slate-400">No wording yet.</span>}</p>
+      </div>
+    </Card>
   );
 }

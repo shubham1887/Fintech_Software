@@ -19,11 +19,22 @@
         public string Param2 { get; set; } = string.Empty;
         public string Param3 { get; set; } = string.Empty;
 
+        // Telecom circle of the number, as the platform's circle code (the code the plan lookup
+        // uses - see PlanApiCatalog.Circles). Lapu-based providers route on it (Robotic Exchange
+        // sends Circle=10 for Delhi). Empty when the caller did not know it; an endpoint template
+        // gives the fallback itself with [Circle|50].
+        public string Circle { get; set; } = string.Empty;
+
         // Set by an admin "shift" to pin the dispatch to one provider. The switching sequence only
         // expresses default priority, so an explicitly named provider bypasses it — but the provider
         // must still have an active route for the operator, and denomination rules still apply.
         // 0 = normal sequence-driven routing.
         public int ForceProviderID { get; set; }
+
+        // Providers already tried for this transaction. Set when a transaction that one provider
+        // accepted and later FAILED (callback / status sweep) is re-routed down the switching
+        // sequence: those providers declined it, so only the ones after them may take it.
+        public HashSet<int> ExcludeProviderIDs { get; set; } = new();
     }
 
     // Result returned by the operator/aggregator dispatch.

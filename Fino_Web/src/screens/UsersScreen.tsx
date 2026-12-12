@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  KeyRound, Lock, MoreVertical, Pencil, Power, RefreshCw, ShieldCheck, Trash2,
+  KeyRound, Lock, MoreVertical, Pencil, Power, RefreshCw, Send, ShieldCheck, Trash2,
   UserCheck, UserPlus, UserX, Users,
 } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
@@ -281,6 +281,7 @@ export function UsersScreen() {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className="px-3 py-3">#</th>
+                <th className="w-10 px-1 py-3"><span className="sr-only">Actions</span></th>
                 <th className="px-4 py-3">User</th>
                 <th className="px-4 py-3">Contact</th>
                 <th className="px-4 py-3">Role</th>
@@ -292,7 +293,6 @@ export function UsersScreen() {
                 ))}
                 <th className="px-4 py-3">KYC</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="w-10 px-3 py-3" />
               </tr>
             </thead>
             <tbody>
@@ -331,6 +331,20 @@ export function UsersScreen() {
                   return (
                     <tr key={i} className={cn('border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/60', deleted && 'opacity-60')}>
                       <td className="px-3 py-3 tabular-nums text-slate-400">{i + 1}</td>
+                      <td className="px-1 py-3">
+                        <RowMenu
+                          deleted={deleted}
+                          active={active}
+                          isAdmin={isAdmin}
+                          onView={() => navigate(`/s/Users/Profile?id=${id}`)}
+                          onEdit={() => navigate(`/s/Users/Edit?id=${id}`)}
+                          onFundTransfer={() => navigate(`/s/Fund/Transfer?ReceiverID=${id}`)}
+                          onToggleActive={() => { setActivateReason(''); setActivateTarget({ row: r, next: !active }); }}
+                          onHold={() => setHoldTarget(r)}
+                          onResetPwd={() => pwdMut.mutate(id)}
+                          onDelete={() => setDeleteTarget(r)}
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <span className="grid size-9 shrink-0 place-items-center rounded-full bg-slate-100 text-sm font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">
@@ -402,19 +416,6 @@ export function UsersScreen() {
                           )}
                           {hold && <Badge tone="neutral">Comm hold</Badge>}
                         </div>
-                      </td>
-                      <td className="px-3 py-3">
-                        <RowMenu
-                          deleted={deleted}
-                          active={active}
-                          isAdmin={isAdmin}
-                          onView={() => navigate(`/s/Users/Profile?id=${id}`)}
-                          onEdit={() => navigate(`/s/Users/Edit?id=${id}`)}
-                          onToggleActive={() => { setActivateReason(''); setActivateTarget({ row: r, next: !active }); }}
-                          onHold={() => setHoldTarget(r)}
-                          onResetPwd={() => pwdMut.mutate(id)}
-                          onDelete={() => setDeleteTarget(r)}
-                        />
                       </td>
                     </tr>
                   );
@@ -535,7 +536,7 @@ export function UsersScreen() {
  * horizontal scroll can't clip it. Flips up / clamps to stay on-screen.
  */
 function RowMenu({
-  deleted, active, isAdmin, onView, onEdit, onToggleActive, onHold, onResetPwd, onDelete,
+  deleted, active, isAdmin, onView, onEdit, onFundTransfer, onToggleActive, onHold, onResetPwd, onDelete,
 }: {
   deleted: boolean;
   active: boolean;
@@ -543,6 +544,8 @@ function RowMenu({
   isAdmin: boolean;
   onView: () => void;
   onEdit: () => void;
+  /** Opens Fund Transfer with this user already chosen. */
+  onFundTransfer: () => void;
   onToggleActive: () => void;
   onHold: () => void;
   onResetPwd: () => void;
@@ -557,6 +560,7 @@ function RowMenu({
     { label: 'View details', icon: null, onClick: onView, primary: true },
     ...(deleted ? [] : [
       { label: 'Edit', icon: <Pencil className="size-4 text-slate-400" />, onClick: onEdit },
+      ...(active ? [{ label: 'Fund transfer', icon: <Send className="size-4 text-slate-400" />, onClick: onFundTransfer }] : []),
       ...(isAdmin ? [{
         label: active ? 'Deactivate' : 'Activate',
         icon: <Power className={cn('size-4', active ? 'text-danger-500' : 'text-success-600')} />,
@@ -578,7 +582,8 @@ function RowMenu({
     const r = btnRef.current.getBoundingClientRect();
     const menuW = 192; // w-48
     const menuH = 8 + items.length * 34;
-    let left = Math.max(8, r.right - menuW);
+    let left = r.right - menuW;
+    if (left < 8) left = r.left;
     if (left + menuW > window.innerWidth - 8) left = window.innerWidth - 8 - menuW;
     let top = r.bottom + 4;
     if (top + menuH > window.innerHeight - 8) top = Math.max(8, r.top - menuH - 4);

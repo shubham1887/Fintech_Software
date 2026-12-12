@@ -37,7 +37,7 @@ const DEFAULT_BRAND: BrandConfig = {
   appIconUrl: '',
   loginHeadline: 'The control room for your fintech network.',
   loginSubtext:
-    'Recharges, money transfer, AEPS, wallets and settlements — one secure console for every role in your distribution chain.',
+    'Recharges, AEPS, bill payments, wallets and settlements — one secure console for every role in your distribution chain.',
 };
 
 interface BrandContextValue extends BrandConfig {

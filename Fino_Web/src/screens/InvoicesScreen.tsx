@@ -8,8 +8,8 @@ import { inr, apiDate, dateOnly } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { useCsvDownload } from '@/lib/exportAll';
 import { useAuth } from '@/features/auth/AuthContext';
-import { canRaiseDocument, currentFyRange, documentTypeLabel, statusTone } from '@/lib/gstDocs';
-import { invoiceTemplateCss, useInvoiceTemplate, type InvoiceTemplate } from '@/lib/invoiceTemplate';
+import { canRaiseDocument, todayRange, documentTypeLabel, statusTone } from '@/lib/gstDocs';
+import { invoiceTemplateCss, renderCustomInvoice, useInvoiceTemplate, type InvoiceTemplate } from '@/lib/invoiceTemplate';
 import { imageUrl } from '@/api/catalog.api';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardBody } from '@/components/ui/Card';
@@ -84,6 +84,8 @@ interface Company {
   name: string; address: string; gstin: string; pan: string; state: string;
   email: string; website: string; bank: string; account: string; ifsc: string; holder: string; note: string;
   logo: string;
+  /** Authorised signature image (Invoice Settings). Printed above the signatory line. */
+  signature: string;
 }
 
 function useCompany(): Company {
@@ -101,6 +103,7 @@ function useCompany(): Company {
     state: s('State'), email: s('Email'), website: s('WebsiteName'), bank: s('BankName'),
     account: s('AccountNo'), ifsc: s('IFSC'), holder: s('AccountHolderName'), note: s('Note'),
     logo: s('LogoURL'),
+    signature: s('SignatureURL'),
   };
 }
 
@@ -143,12 +146,14 @@ const amt = (v: number) => (v || 0).toLocaleString('en-IN', { minimumFractionDig
  * The bill as a self-contained HTML page. One builder feeds both the on-screen view (in a
  * frame) and the print window, so what is printed is exactly what was looked at.
  */
-function billHtml(detail: DocumentDetail, c: Company, template: InvoiceTemplate = 'Classic'): string {
+function billHtml(detail: DocumentDetail, c: Company, template: InvoiceTemplate = 'Classic', customHtml = ''): string {
   const h = detail.Header;
   const brand = (typeof window !== 'undefined'
     ? getComputedStyle(document.documentElement).getPropertyValue('--color-brand-600').trim()
     : '') || '#1d4ed8';
   const logo = c.logo ? `<img class="logo" src="${esc(imageUrl(c.logo))}" alt="" />` : '';
+  // The signature was saved on Invoice Settings and then never printed anywhere.
+  const signature = c.signature ? `<img class="sig" src="${esc(imageUrl(c.signature))}" alt="Signature" />` : '';
   const intra = (h.SupplyNature || '').toUpperCase() === 'INTRASTATE';
   const cancelled = (h.Status || '').toUpperCase() === 'CANCELLED';
   const title = h.DocumentType === 'BillOfSupply' ? 'BILL OF SUPPLY'
@@ -185,6 +190,46 @@ function billHtml(detail: DocumentDetail, c: Company, template: InvoiceTemplate 
        </tbody></table>`
     : '';
 
+  if (template === 'Custom' && customHtml.trim()) {
+    const itemsTable = `<table>
+    <thead><tr><th class="c">#</th><th>Description</th><th class="c">SAC</th><th class="r">Qty</th><th class="r">Taxable value</th><th class="c">GST</th>${taxHead}<th class="r">Total</th></tr></thead>
+    <tbody>${lineRows}</tbody>
+    <tfoot><tr><td colspan="4" class="r b">Total</td><td class="r b">${amt(h.TaxableTotal)}</td><td></td>${taxFoot}<td class="r b">${amt(h.GrandTotal - (h.RoundOff || 0))}</td></tr></tfoot>
+  </table>`;
+    const bank = [c.holder, c.bank, c.account && `A/c ${c.account}`, c.ifsc && `IFSC ${c.ifsc}`].filter(Boolean).join(' · ');
+    const page = renderCustomInvoice(customHtml, {
+      '[LOGO]': logo,
+      '[COMPANY-NAME]': esc(c.name || 'Company'),
+      '[COMPANY-ADDRESS]': esc(c.address),
+      '[COMPANY-GSTIN]': esc(h.CompanyGSTIN || c.gstin),
+      '[COMPANY-PAN]': esc(c.pan),
+      '[COMPANY-EMAIL]': esc(c.email),
+      '[WEBSITE]': esc(c.website),
+      '[TITLE]': title,
+      '[INVOICE-NO]': esc(h.DocumentNo),
+      '[INVOICE-DATE]': esc(dateOnly(h.DocumentDate)),
+      '[CUSTOMER-NAME]': esc(h.PartyName || ''),
+      '[CUSTOMER-GSTIN]': esc(h.PartyGSTIN || 'Unregistered'),
+      '[PLACE-OF-SUPPLY]': esc(h.PlaceOfSupplyStateCode || '—'),
+      '[ITEMS-TABLE]': itemsTable,
+      '[TAXABLE-TOTAL]': amt(h.TaxableTotal),
+      '[CGST]': amt(h.CGSTTotal),
+      '[SGST]': amt(h.SGSTTotal),
+      '[IGST]': amt(h.IGSTTotal),
+      '[ROUND-OFF]': amt(h.RoundOff || 0),
+      '[INVOICE-TOTAL]': `&#8377; ${amt(h.GrandTotal)}`,
+      '[AMOUNT-IN-WORDS]': esc(rupeesInWords(h.GrandTotal)),
+      '[BANK-DETAILS]': esc(bank),
+      '[NOTE]': esc(c.note),
+      '[SIGNATURE]': signature,
+      '[QR-CODE]': '',
+      '[ANNEXURE]': annexure,
+    });
+    return cancelled
+      ? page.replace(/<body([^>]*)>/i, '<body$1><div style="position:fixed;top:30%;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:64px;font-weight:700;color:rgba(220,38,38,.18);border:6px solid rgba(220,38,38,.18);padding:4px 24px;border-radius:12px">CANCELLED</div>')
+      : page;
+  }
+
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(h.DocumentNo)}</title>
 <style>
   *{box-sizing:border-box} body{font-family:Arial,Helvetica,sans-serif;color:#1e293b;font-size:12px;margin:0;padding:24px;background:#fff}
@@ -199,7 +244,7 @@ function billHtml(detail: DocumentDetail, c: Company, template: InvoiceTemplate 
   .tot{display:flex;justify-content:flex-end;margin-top:10px} .tot table{width:320px} .tot td{border:none;border-bottom:1px solid #e2e8f0}
   .grand td{font-size:14px;font-weight:700;border-bottom:2px solid #1e293b}
   h3{font-size:12px;margin:18px 0 4px} .foot{display:flex;justify-content:space-between;gap:24px;margin-top:22px}
-  .sign{text-align:right;margin-top:40px} .stamp{position:absolute;top:120px;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:64px;font-weight:700;color:rgba(220,38,38,.18);border:6px solid rgba(220,38,38,.18);padding:4px 24px;border-radius:12px}
+  .sign{text-align:right;margin-top:40px} .sig{display:block;margin:8px 0 0 auto;max-height:56px;max-width:180px} .stamp{position:absolute;top:120px;left:50%;transform:translateX(-50%) rotate(-18deg);font-size:64px;font-weight:700;color:rgba(220,38,38,.18);border:6px solid rgba(220,38,38,.18);padding:4px 24px;border-radius:12px}
   @media print{body{padding:0} .wrap{max-width:none}}
   ${invoiceTemplateCss(template, brand)}
 </style></head><body><div class="wrap">
@@ -257,7 +302,7 @@ function billHtml(detail: DocumentDetail, c: Company, template: InvoiceTemplate 
       ${c.bank || c.account ? `<div class="lbl">Bank details</div><div>${esc([c.holder, c.bank, c.account && `A/c ${c.account}`, c.ifsc && `IFSC ${c.ifsc}`].filter(Boolean).join(' · '))}</div>` : ''}
       ${c.note ? `<div class="muted" style="margin-top:8px">${esc(c.note)}</div>` : ''}
     </div>
-    <div class="sign"><div>For <b>${esc(c.name || 'Company')}</b></div><div style="margin-top:36px" class="muted">Authorised signatory</div></div>
+    <div class="sign"><div>For <b>${esc(c.name || 'Company')}</b></div>${signature || '<div style="height:36px"></div>'}<div class="muted">Authorised signatory</div></div>
   </div>
   <div class="muted" style="margin-top:16px;text-align:center;font-size:10px">This is a computer-generated invoice.</div>
 </div></body></html>`;
@@ -291,7 +336,7 @@ export function InvoicesScreen({ def }: CustomScreenProps) {
   const company = useCompany();
   const mayIssue = canRaiseDocument(user?.UserTypeID);
 
-  const fy = currentFyRange();
+  const fy = todayRange();
   const [filters, setFilters] = useState<Filters>({ from: fy.from, to: fy.to, status: 'ISSUED', search: '' });
   const [applied, setApplied] = useState({ from: fy.from, to: fy.to });
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -337,8 +382,11 @@ export function InvoicesScreen({ def }: CustomScreenProps) {
       return res.data;
     },
   });
-  const { template } = useInvoiceTemplate();
-  const html = useMemo(() => (detail.data ? billHtml(detail.data, company, template) : ''), [detail.data, company, template]);
+  const { template, customHtml } = useInvoiceTemplate();
+  const html = useMemo(
+    () => (detail.data ? billHtml(detail.data, company, template, customHtml) : ''),
+    [detail.data, company, template, customHtml],
+  );
 
   const exportRows = () =>
     downloadCsv(

@@ -32,10 +32,41 @@ export interface RuntimeConfig {
   appbarColor?: string; // hex — app bar / mobile header
   loginHeadline?: string;
   loginSubtext?: string;
+  /** Up to three bullet lines under the login headline; omitted = the stock fintech lines. */
+  loginFeatures?: string[];
+  /**
+   * Business details printed in the public Privacy Policy, Terms & Conditions and Refund Policy
+   * pages (/privacy-policy, /terms-and-conditions, /refund-policy). Each client fills these in
+   * config.json; a blank field shows a highlighted placeholder on the page so it is easy to spot.
+   */
+  legal?: LegalConfig;
   // Deployment — the resale knobs
   apiUrl?: string; // e.g. "https://api.yourclient.com/api/"
   encKey?: string; // 32-char AES key, MUST match Fino_API appsettings Encryption:Key
   encIv?: string;  // 16-char AES IV,  MUST match Fino_API appsettings Encryption:IV
+}
+
+export interface LegalConfig {
+  /**
+   * Which wording the policies use. "fintech" (default) = recharge / BBPS / DMT / AEPS / wallet
+   * platform. "software" = software products, subscriptions and custom development.
+   */
+  businessType?: 'fintech' | 'software';
+  /** Registered company name, e.g. "ABC Fintech Private Limited". */
+  companyName?: string;
+  /** Public website address, e.g. "https://www.example.com". */
+  website?: string;
+  /** Registered office address. */
+  address?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  /** Grievance Officer name (required under the IT Rules / DPDP Act). */
+  grievanceOfficer?: string;
+  grievanceEmail?: string;
+  /** City whose courts have jurisdiction, e.g. "Mumbai". */
+  jurisdictionCity?: string;
+  /** Date shown as "Last updated", e.g. "3 December 2026". */
+  lastUpdated?: string;
 }
 
 let cfg: RuntimeConfig = {};

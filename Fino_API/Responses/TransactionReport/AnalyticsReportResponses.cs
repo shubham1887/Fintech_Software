@@ -205,7 +205,23 @@ namespace FintechApp.Responses.TransactionReport
         public decimal TotalAmount { get; set; }
     }
 
-    /// <summary>One calendar day of sale, split by service kind (Operator/User Report).</summary>
+    /// <summary>
+    /// Operator Sale by User: one row per day, service, operator and user. Built from every
+    /// service in the catalogue, so a new service shows up without a code change (the old
+    /// shape had eight hard-coded columns and silently dropped everything else).
+    /// </summary>
+    public class OperatorUserSaleViewModel
+    {
+        public DateTime DOC { get; set; }
+        public string ServiceName { get; set; } = string.Empty;
+        public string OperatorName { get; set; } = string.Empty;
+        public string FirmName { get; set; } = string.Empty;
+        public string Role { get; set; } = string.Empty;
+        public int Transactions { get; set; }
+        public decimal TotalSale { get; set; }
+    }
+
+    /// <summary>One calendar day of sale, split by service kind (legacy shape, no longer served).</summary>
     public class DailyServiceSaleViewModel
     {
         public int ID { get; set; }

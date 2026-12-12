@@ -30,7 +30,209 @@ namespace FintechApp.Repositories
             };
         }
 
-        public async Task<List<TransactionMaster>> GetAll(int userId, string status, string serviceType, DateTime? fromDate, DateTime? toDate, int pageNumber, int pageSize)
+        // ── Summed in SQL ───────────────────────────────────────────────────────────────────────
+        // Each of these replaces a GetAll(…, 1, int.MaxValue) that loaded a whole period into memory
+        // only to add it up. Filters match GetAll exactly: not deleted, DateTime inclusive on both
+        // ends, and "SUCCESS" where GetAll was asked for StatusType.Success.
+
+        private const string Success = "SUCCESS";
+        // The status column is case-insensitive, but the screens these replace compared each row's
+        // Status in C# (case-sensitive). Grouping / filtering under a case-sensitive collation keeps
+        // "Success" and "SUCCESS" apart exactly as they were.
+        private const string CaseSensitive = "SQL_Latin1_General_CP1_CS_AS";
+
+        private IQueryable<TransactionMaster> InScope(TxnScope scope, DateTime from, DateTime to)
+        {
+            var q = _context.TransactionMasters.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.DateTime >= from && x.DateTime <= to);
+            if (scope.UserID > 0) q = q.Where(x => x.UserID == scope.UserID);
+            if (scope.DistributerUserID > 0) q = q.Where(x => x.DistributerUserID == scope.DistributerUserID);
+            if (scope.SuperDistributerUserID > 0) q = q.Where(x => x.SuperDistributerUserID == scope.SuperDistributerUserID);
+            return q;
+        }
+
+        public async Task<List<TxnAggregateRow>> AggregateByServiceStatus(TxnScope scope, DateTime from, DateTime to)
+        {
+            return await InScope(scope, from, to)
+                .GroupBy(t => new { t.ServiceID, Status = EF.Functions.Collate(t.Status, CaseSensitive), t.IsROffer })
+                .Select(g => new TxnAggregateRow
+                {
+                    ServiceID = g.Key.ServiceID,
+                    Status = g.Key.Status,
+                    IsROffer = g.Key.IsROffer,
+                    Count = g.Count(),
+                    LastDateTime = g.Max(t => t.DateTime),
+                    Amount = g.Sum(t => t.Amount),
+                    AdminCommission = g.Sum(t => t.AdminCommission),
+                    SurchargeMargin = g.Sum(t => t.Charge != 0m
+                        ? (t.Charge < 0m ? -t.Charge : t.Charge)
+                        : (t.RetailerCommission < 0m ? -t.RetailerCommission : 0m)),
+                    AbsCharge = g.Sum(t => t.Charge < 0m ? -t.Charge : t.Charge),
+                    Charge = g.Sum(t => t.Charge),
+                    RetailerCommission = g.Sum(t => t.RetailerCommission),
+                    DistributerCommission = g.Sum(t => t.DistributerCommission),
+                    SuperDistributerCommission = g.Sum(t => t.SuperDistributerCommission),
+                    PaidDownline = g.Sum(t => (t.RetailerCommission > 0m ? t.RetailerCommission : 0m)
+                                            + (t.DistributerCommission > 0m ? t.DistributerCommission : 0m)
+                                            + (t.SuperDistributerCommission > 0m ? t.SuperDistributerCommission : 0m)),
+                    PaidCount = g.Sum(t => (t.RetailerCommission > 0m || t.DistributerCommission > 0m || t.SuperDistributerCommission > 0m) ? 1 : 0),
+                    ROfferCommission = g.Sum(t => t.ROfferCommission),
+                    TDS = g.Sum(t => t.RetailerTDS + t.DistributerTDS + t.SuperDistributerTDS),
+                })
+                .ToListAsync();
+        }
+
+        public async Task<List<GstAdminUserRow>> AggregateGstByUser(int userId, DateTime from, DateTime toInclusive)
+        {
+            var groups = await Query(userId, "SUCCESS", from, toInclusive)
+                .GroupBy(t => t.UserID)
+                .Select(g => new
+                {
+                    UserID = g.Key,
+                    Last = g.Max(t => t.DateTime),
+                    Latest = g.OrderByDescending(t => t.DateTime)
+                              .Select(t => new { t.DistributerUserID, t.SuperDistributerUserID })
+                              .First(),
+                    SuccessCount = g.Count(),
+                    SuccessAmt = g.Sum(t => t.Amount),
+                    GST = g.Sum(t => t.AdminGST + t.RetailerGST + t.DistributerGST + t.SuperDistributerGST),
+                    Commission = g.Sum(t => t.RetailerCommission + t.DistributerCommission + t.SuperDistributerCommission + t.AdminCommission),
+                })
+                .ToListAsync();
+
+            return groups
+                .OrderByDescending(g => g.Last)
+                .Select(g => new GstAdminUserRow
+                {
+                    UserID = g.UserID,
+                    DistributerUserID = g.Latest.DistributerUserID,
+                    SuperDistributerUserID = g.Latest.SuperDistributerUserID,
+                    SuccessCount = g.SuccessCount,
+                    SuccessAmt = g.SuccessAmt,
+                    GST = g.GST,
+                    Commission = g.Commission,
+                })
+                .ToList();
+        }
+
+        public async Task<List<TxnChildAggregateRow>> AggregateByChild(TxnScope scope, bool bySuperNetwork, DateTime from, DateTime to)
+        {
+            var q = InScope(scope, from, to);
+            var grouped = bySuperNetwork
+                ? q.GroupBy(t => new { ChildID = t.DistributerUserID, Status = EF.Functions.Collate(t.Status, CaseSensitive) })
+                : q.GroupBy(t => new { ChildID = t.UserID, Status = EF.Functions.Collate(t.Status, CaseSensitive) });
+            return await grouped
+                .Select(g => new TxnChildAggregateRow
+                {
+                    ChildID = g.Key.ChildID,
+                    Status = g.Key.Status,
+                    Count = g.Count(),
+                    Amount = g.Sum(t => t.Amount),
+                })
+                .ToListAsync();
+        }
+
+        public async Task<List<TxnDayAmountRow>> SuccessAmountByDay(DateTime from, DateTime to)
+        {
+            return await InScope(TxnScope.All, from, to)
+                .Where(t => t.Status == Success)
+                .GroupBy(t => new { t.DateTime.Year, t.DateTime.Month, t.DateTime.Day })
+                .Select(g => new TxnDayAmountRow
+                {
+                    Year = g.Key.Year,
+                    Month = g.Key.Month,
+                    Day = g.Key.Day,
+                    Amount = g.Sum(t => t.Amount),
+                })
+                .ToListAsync();
+        }
+
+        public async Task<List<TransactionMaster>> GetSuccessForNetProfit(DateTime from, DateTime to)
+        {
+            // Exactly the columns ReportAnalyticsService.NetProfitPerTransaction reads (ProviderSide,
+            // SurchargeSide, PaidDownline, ProfileFor). Add one here if that calculation starts
+            // reading another.
+            return await InScope(TxnScope.All, from, to)
+                .Where(t => EF.Functions.Collate(t.Status, CaseSensitive) == Success)
+                .Select(t => new TransactionMaster
+                {
+                    TransactionMasterID = t.TransactionMasterID,
+                    Status = t.Status,
+                    ServiceID = t.ServiceID,
+                    OperatorID = t.OperatorID,
+                    ProviderID = t.ProviderID,
+                    Amount = t.Amount,
+                    ProviderCommission = t.ProviderCommission,
+                    ChargeGSTStampedOn = t.ChargeGSTStampedOn,
+                    ProviderBaseCharge = t.ProviderBaseCharge,
+                    ProviderGSTAmount = t.ProviderGSTAmount,
+                    RetailerCommission = t.RetailerCommission,
+                    RetailerBaseCharge = t.RetailerBaseCharge,
+                    RetailerGST = t.RetailerGST,
+                    DistributerCommission = t.DistributerCommission,
+                    SuperDistributerCommission = t.SuperDistributerCommission,
+                })
+                .ToListAsync();
+        }
+
+        public async Task<List<TxnProviderAggregateRow>> AggregateByProvider(DateTime? from, DateTime? to)
+        {
+            var q = _context.TransactionMasters.AsNoTracking().Where(x => !x.IsDeleted);
+            if (from.HasValue) q = q.Where(x => x.DateTime >= from.Value);
+            if (to.HasValue) q = q.Where(x => x.DateTime <= to.Value);
+            return await q
+                .GroupBy(t => t.ProviderID)
+                .Select(g => new TxnProviderAggregateRow
+                {
+                    ProviderID = g.Key,
+                    LastDateTime = g.Max(t => t.DateTime),
+                    TotalCount = g.Count(),
+                    SuccessCount = g.Count(t => EF.Functions.Collate(t.Status, CaseSensitive) == "SUCCESS"),
+                    FailureCount = g.Count(t => EF.Functions.Collate(t.Status, CaseSensitive) == "FAILED"),
+                    PendingCount = g.Count(t => EF.Functions.Collate(t.Status, CaseSensitive) == "PENDING"),
+                    RefundCount = g.Count(t => EF.Functions.Collate(t.Status, CaseSensitive) == "REFUND"),
+                    TotalAmount = g.Sum(t => t.Amount),
+                    SuccessAmount = g.Sum(t => EF.Functions.Collate(t.Status, CaseSensitive) == "SUCCESS" ? t.Amount : 0m),
+                })
+                .ToListAsync();
+        }
+
+        public async Task<List<TxnProcTimeRow>> SuccessProcessingTimeHistogram()
+        {
+            // Seconds between DateTime and UpdatedateTime, rounded half-to-even exactly as
+            // Math.Round(TimeSpan.TotalSeconds, 0) does, then capped at 60. Worked out in
+            // nanoseconds (datetime2 is 100 ns precise) so the rounding is exact.
+            const string sql = @"
+SELECT ProcTime, COUNT(*) AS [Count]
+FROM (
+    SELECT CASE WHEN s > 60 THEN 60 ELSE s END AS ProcTime
+    FROM (
+        SELECT ns / 1000000000
+             + CASE WHEN ns % 1000000000 > 500000000 THEN 1
+                    WHEN ns % 1000000000 = 500000000 AND (ns / 1000000000) % 2 = 1 THEN 1
+                    ELSE 0 END AS s
+        FROM (
+            SELECT DATEDIFF_BIG(NANOSECOND, [DateTime], [UpdatedateTime]) AS ns
+            FROM [TransactionMasters]
+            WHERE [IsDeleted] = 0 AND [Status] = 'SUCCESS' AND [UpdatedateTime] > [DateTime]
+        ) a
+    ) b
+) c
+GROUP BY ProcTime";
+            return await _context.Database.SqlQueryRaw<TxnProcTimeRow>(sql).ToListAsync();
+        }
+
+        public async Task<List<TransactionMaster>> GetSuccessTimings(DateTime from, DateTime to, int? providerId = null)
+        {
+            var q = InScope(TxnScope.All, from, to).Where(t => t.Status == Success);
+            if (providerId.HasValue) q = q.Where(t => t.ProviderID == providerId.Value);
+            return await q
+                .OrderByDescending(t => t.DateTime)
+                .Select(t => new TransactionMaster { DateTime = t.DateTime, UpdatedateTime = t.UpdatedateTime })
+                .ToListAsync();
+        }
+
+        public IQueryable<TransactionMaster> Query(int userId, string status, DateTime? fromDate, DateTime? toDate)
         {
             var query = _context.TransactionMasters.AsNoTracking().Where(x => !x.IsDeleted);
 
@@ -47,7 +249,12 @@ namespace FintechApp.Repositories
             if (toDate.HasValue)
                 query = query.Where(x => x.DateTime <= toDate.Value);
 
-            return await query
+            return query;
+        }
+
+        public async Task<List<TransactionMaster>> GetAll(int userId, string status, string serviceType, DateTime? fromDate, DateTime? toDate, int pageNumber, int pageSize)
+        {
+            return await Query(userId, status, fromDate, toDate)
                 .OrderByDescending(x => x.DateTime)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
@@ -357,6 +564,17 @@ namespace FintechApp.Repositories
             return await _context.SaveChangesAsync();
         }
 
+        // A re-route to the next provider gets a request id of its own, so a late reply from the
+        // provider that already declined can no longer be matched back to this transaction.
+        public async Task<int> UpdateProviderRequestID(int transactionMasterID, string providerRequestID)
+        {
+            var entity = await _context.TransactionMasters.FindAsync(transactionMasterID);
+            if (entity == null || string.IsNullOrWhiteSpace(providerRequestID)) return 0;
+            entity.ProviderRequestID = providerRequestID;
+            entity.UpdatedateTime = DateTime.UtcNow;
+            return await _context.SaveChangesAsync();
+        }
+
         public async Task<int> UpdateCommissionOutcome(int transactionMasterID, decimal providerCommission, decimal adminCommission)
         {
             var entity = await _context.TransactionMasters.FindAsync(transactionMasterID);
@@ -365,6 +583,9 @@ namespace FintechApp.Repositories
             entity.ProviderCommission = providerCommission;
             entity.AdminCommission = adminCommission;
             entity.AdminProfit = adminCommission;
+            // No commission, no TDS on it (refund / re-route). A new commission is re-stamped by
+            // the settlement hook when the transaction succeeds.
+            if (providerCommission == 0m) entity.ProviderTDS = 0m;
             entity.UpdatedateTime = DateTime.UtcNow;
 
             return await _context.SaveChangesAsync();
@@ -384,6 +605,22 @@ namespace FintechApp.Repositories
                     && t.ServiceID != 31 // UPITransfer
                     && t.ServiceID != 16 // CreditCardPayment
                 );
+        }
+
+        /// <summary>
+        /// Transactions still awaiting a final status, counted per ServiceID. userId 0 = the whole
+        /// platform; otherwise only that user's own. One grouped query - cheap enough for the
+        /// work-queue strip, which asks on every screen. Both spellings of pending count: dispatch
+        /// writes PENDING, legacy rows carry PROCESS.
+        /// </summary>
+        public async Task<Dictionary<int, int>> GetPendingCountsByService(int userId)
+        {
+            var q = _context.TransactionMasters.AsNoTracking()
+                .Where(t => !t.IsDeleted && (t.Status == "PENDING" || t.Status == "PROCESS"));
+            if (userId > 0) q = q.Where(t => t.UserID == userId);
+            return await q.GroupBy(t => t.ServiceID)
+                .Select(g => new { g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.Key, x => x.Count);
         }
 
         public async Task<int> GetPendingDMTCount()

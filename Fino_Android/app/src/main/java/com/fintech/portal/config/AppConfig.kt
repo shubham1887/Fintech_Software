@@ -38,6 +38,24 @@ data class AppConfig(
     val updateMessage: String,
     val forceUpdate: Boolean,
 
+    /**
+     * Self-update. The APK is handed out from the client's own portal (not the Play Store), so
+     * the release publishes a small manifest beside it — `<portal>/app/version.json` — saying
+     * which versionCode is current. Any install older than that is stopped and updated in-app.
+     * Blank = derived from the portal address.
+     */
+    val updateManifestUrl: String,
+    /** How often a running app re-checks the manifest, in minutes. */
+    val updateCheckMinutes: Int,
+
+    /**
+     * Location. When on, the app does not open until location permission is granted and the
+     * phone's location is switched on — sign-in needs a position (Security:Login:RequireLocation
+     * on the API) and a signed-in session keeps reporting one every [locationIntervalMinutes].
+     */
+    val requireLocation: Boolean,
+    val locationIntervalMinutes: Int,
+
     /** Maintenance */
     val maintenance: Boolean,
     val maintenanceMessage: String,
@@ -93,6 +111,10 @@ data class AppConfig(
                 updateUrl = "https://play.google.com/store/apps/details?id=${BuildConfig.APPLICATION_ID}",
                 updateMessage = "",
                 forceUpdate = false,
+                updateManifestUrl = "",
+                updateCheckMinutes = 30,
+                requireLocation = true,
+                locationIntervalMinutes = 10,
                 maintenance = false,
                 maintenanceMessage = "",
                 supportWhatsApp = BuildConfig.SUPPORT_WHATSAPP,
@@ -150,6 +172,10 @@ data class AppConfig(
                 updateUrl = str("updateUrl", base.updateUrl),
                 updateMessage = str("updateMessage", base.updateMessage),
                 forceUpdate = bool("forceUpdate", base.forceUpdate),
+                updateManifestUrl = str("updateManifestUrl", base.updateManifestUrl),
+                updateCheckMinutes = int("updateCheckMinutes", base.updateCheckMinutes).coerceIn(5, 24 * 60),
+                requireLocation = bool("requireLocation", base.requireLocation),
+                locationIntervalMinutes = int("locationIntervalMinutes", base.locationIntervalMinutes).coerceIn(2, 120),
                 maintenance = bool("maintenance", base.maintenance),
                 maintenanceMessage = str("maintenanceMessage", base.maintenanceMessage),
                 supportWhatsApp = str("supportWhatsApp", base.supportWhatsApp),
@@ -174,6 +200,15 @@ data class AppConfig(
             else -> "$base/$path"
         }
     }
+
+    /** Where the release says which version is current. */
+    fun versionManifestUrl(): String =
+        updateManifestUrl.ifBlank { portalUrl.trimEnd('/') + "/app/version.json" }
+
+    /** Resolve a path from the manifest ("/app/x.apk" or "x.apk") against the manifest's own URL. */
+    fun resolveAgainstManifest(path: String): String =
+        runCatching { java.net.URI(versionManifestUrl()).resolve(path.trim()).toString() }
+            .getOrDefault(path)
 
     /** Should this URL open inside the app? */
     fun isInternalHost(host: String?): Boolean {

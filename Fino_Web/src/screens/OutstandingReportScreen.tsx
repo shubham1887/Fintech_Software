@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle, Clock, Download, HandCoins, RefreshCw, Search as SearchIcon, Users, Wallet,
+  AlertTriangle, ArrowLeft, Clock, Download, HandCoins, RefreshCw, Search as SearchIcon, Users, Wallet,
 } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { inr } from '@/lib/format';
@@ -13,7 +13,6 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
-import { Modal } from '@/components/ui/Modal';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatTile, STAT_STRIP } from '@/components/ui/StatTile';
@@ -172,6 +171,8 @@ export function OutstandingReportScreen({ def }: CustomScreenProps) {
       })),
       `outstanding-report-${new Date().toISOString().slice(0, 10)}`,
     );
+
+  if (viewing) return <StatementPage row={viewing} onBack={() => setViewing(null)} />;
 
   return (
     <>
@@ -360,14 +361,40 @@ export function OutstandingReportScreen({ def }: CustomScreenProps) {
           </Card>
       </>
 
-      <Modal
-        open={viewing !== null}
-        onClose={() => setViewing(null)}
-        title={viewing ? `Statement — ${viewing.FirmName || viewing.UserName}` : ''}
-        size="xl"
-      >
-        {viewing && <OutstandingStatement userId={viewing.UserID} parentId={viewing.ParentID} />}
-      </Modal>
+    </>
+  );
+}
+
+/**
+ * The statement on its own full page rather than a popup: it is a long, wide ledger with its own
+ * filters and export, and a modal squeezed it into a scroll box. Back returns to the report with
+ * its search and filters intact (this is the same component, so its state is kept).
+ */
+function StatementPage({ row, onBack }: { row: Row; onBack: () => void }) {
+  const name = row.FirmName || row.PersonName || row.UserName;
+  return (
+    <>
+      <PageHeader
+        title={`Outstanding statement — ${name}`}
+        subtitle={[row.UserType, row.MobileNumber, row.ParentName && `Under ${row.ParentName}`].filter(Boolean).join(' · ')}
+        icon={pickIcon('Outstanding')}
+        actions={
+          <Button variant="outline" onClick={onBack}>
+            <ArrowLeft className="size-4" />
+            Back to report
+          </Button>
+        }
+      />
+      <div className={cn(STAT_STRIP, "mb-4 grid-cols-3")}>
+        <StatTile label="Outstanding" value={inr(row.Outstanding)} icon={HandCoins} tone="text-warning-600" />
+        <StatTile label="Credit limit" value={inr(row.MaxOutstanding)} icon={Wallet} tone="text-brand-600" />
+        <StatTile label="Available credit" value={inr(row.AvailableCredit)} icon={Wallet} tone="text-emerald-600" />
+      </div>
+      <Card>
+        <CardBody>
+          <OutstandingStatement userId={row.UserID} parentId={row.ParentID} />
+        </CardBody>
+      </Card>
     </>
   );
 }

@@ -12,11 +12,11 @@ namespace FintechApp.Controllers
     /// <summary>
     /// Bank statement against the ledger's Bank account, in four buckets.
     ///
-    /// Preview changes nothing and is open to the whole accounting desk. Commit, Match and Unmatch
-    /// write the pairing — which is what makes a ledger line count as reconciled for every later
-    /// statement — so all three are pinned to Admin+Support in ApiAccessPolicy. None of those three
-    /// verbs is matched by the WriteVerb regex, so without the pin they would inherit the
-    /// controller grant and the accountant would be reconciling the books.
+    /// Preview changes nothing. Commit, Match and Unmatch write the pairing — which is what makes
+    /// a ledger line count as reconciled for every later statement. Reconciling the bank is the
+    /// accounting desk's own job, so all three are granted to Admin, Support and the Accountant in
+    /// ApiAccessPolicy (pinned there by name: none of the three verbs is matched by the WriteVerb
+    /// regex). A pairing moves no money, can be undone by Unmatch, and records who made it and why.
     /// </summary>
     [Route("api/[controller]")]
     [ApiController]
@@ -31,9 +31,13 @@ namespace FintechApp.Controllers
         /// <summary>Run the reconciliation and return the four buckets. Writes nothing.</summary>
         [HttpPost("Preview")]
         public Task<APIResponse> Preview([FromForm] APIRequest apiRequest) =>
-            Handle<BankReconRequest>(apiRequest, async (request, _) =>
+            Handle<BankReconRequest>(apiRequest, async (request, keyData) =>
             {
                 var (result, failure) = await _recon.Reconcile(request, commit: false);
+                // Told to the screen rather than left for it to guess from the role, so the
+                // buttons it shows and the calls the policy allows cannot drift apart.
+                if (result != null)
+                    result.CanWrite = ApiAccessPolicy.Resolve("bankrecon", "match").Contains(keyData.UserTypeID);
                 return string.IsNullOrWhiteSpace(failure) ? Ok(result) : Refuse(failure);
             });
 
@@ -44,6 +48,7 @@ namespace FintechApp.Controllers
             {
                 request.CreatedByUserID = keyData.UserID;
                 var (result, failure) = await _recon.Reconcile(request, commit: true);
+                if (result != null) result.CanWrite = true;
                 return string.IsNullOrWhiteSpace(failure) ? Ok(result) : Refuse(failure);
             });
 

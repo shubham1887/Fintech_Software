@@ -325,7 +325,7 @@ $uiConfig['appName']       = $BrandName
 $uiConfig['tagline']       = 'Console'
 $uiConfig['theme']         = if ($uiConfig.Contains('theme') -and $uiConfig['theme']) { $uiConfig['theme'] } else { 'azure' }
 $uiConfig['loginHeadline'] = "The control room for your $BrandName network."
-$uiConfig['loginSubtext']  = 'Recharges, money transfer, AEPS, wallets and settlements - one secure console for every role in your distribution chain.'
+$uiConfig['loginSubtext']  = 'Recharges, AEPS, bill payments, wallets and settlements - one secure console for every role in your distribution chain.'
 # The API is on its own hostname here, so this cannot be left as a relative path.
 $uiConfig['apiUrl']        = "$ApiUrl/api/"
 $uiConfig['encKey']        = $aesKey

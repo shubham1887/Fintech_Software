@@ -20,6 +20,7 @@ namespace FintechApp.Services
         private readonly IMessageService _messageService;
         private readonly ILoginHistoryRepository _loginHistoryRepository;
         private readonly ITwoFactorService _twoFactorService;
+        private readonly IHttpContextAccessor? _http;
 
         private const string ForgotOtpType = "ForgotPassword";
 
@@ -32,8 +33,10 @@ namespace FintechApp.Services
             IOTPMasterRepository otpRepository,
             IMessageService messageService,
             ILoginHistoryRepository loginHistoryRepository,
-            ITwoFactorService twoFactorService)
+            ITwoFactorService twoFactorService,
+            IHttpContextAccessor? httpContextAccessor = null)
         {
+            _http = httpContextAccessor;
             _authRepository = authRepository;
             _tokenRepository = tokenRepository;
             _jwtTokenService = jwtTokenService;
@@ -187,7 +190,7 @@ namespace FintechApp.Services
                 tokenResponse.RefreshToken,
                 tokenResponse.JwtId,
                 ipAddress,
-                string.Empty, // UserAgent can be passed from request
+                FintechApp.Security.ClientNetwork.UserAgent(_http?.HttpContext),
                 deviceType
             );
 
@@ -211,6 +214,10 @@ namespace FintechApp.Services
                         : location.Trim(),
                     Latitude = (latitude ?? string.Empty).Trim(),
                     Longitude = (longitude ?? string.Empty).Trim(),
+                    // What signed in, beside where from: the browser or app as it described itself and
+                    // the device id it sent (X-Device-Id). Both blank for a client that sends neither.
+                    UserAgent = FintechApp.Security.ClientNetwork.UserAgent(_http?.HttpContext),
+                    DeviceID = FintechApp.Security.ClientNetwork.DeviceId(_http?.HttpContext),
                     SimCardDetails = string.Empty,
                     DateTime = DateTime.Now,
                     UpdatedateTime = DateTime.Now,

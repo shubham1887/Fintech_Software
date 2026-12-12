@@ -79,7 +79,7 @@ namespace FintechApp.Services
                 await DescribeUser(parentWas), await DescribeUser(newParent.UserMasterID), request.Remark);
 
             string movedName = string.IsNullOrWhiteSpace(user.FirmName) ? user.PersonName : user.FirmName;
-            string parentName = string.IsNullOrWhiteSpace(newParent.FirmName) ? newParent.PersonName : newParent.FirmName;
+            string parentName = PartyName.Of(newParent);
             // Worth saying out loud: moving one distributor moves every retailer beneath them.
             string branch = userDownline.Count > 0
                 ? $" Their downline of {userDownline.Count} user(s) moved with them."

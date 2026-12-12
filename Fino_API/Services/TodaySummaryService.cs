@@ -144,9 +144,11 @@ namespace FintechApp.Services
             var networkWallets = (await _walletRepo.GetAll())
                 .Where(w => !operatorUserIds.Contains(w.UserID))
                 .ToList();
-            var postings = (await _ledgerRepo.GetFromDate(date))
-                .Where(e => !operatorUserIds.Contains(e.UserID))
-                .ToList();
+            // The ledger from the date onwards, summed per wallet IN SQL (day net, the day's credits
+            // and debits that were not an internal move, and the net of every later day). It used
+            // to load every row from the date to now - for a past date on a busy panel, millions.
+            var movement = (await _ledgerRepo.AggregateWalletMovementFrom(date, operatorUserIds))
+                .ToDictionary(m => m.WalletID);
             var names = (await _walletMasterRepo.SelectAll())
                 .GroupBy(w => w.WalletID)
                 .ToDictionary(g => g.Key, g => g.First().Name ?? $"Wallet {g.Key}");
@@ -154,9 +156,8 @@ namespace FintechApp.Services
             // legs with the same user on both sides), yet it does change which wallet the money is
             // in. Folded into the per-wallet walk-back so AEPS and Recharge each read right; it
             // nets to zero on the panel and is never a Credit or a Debit.
-            var selfLegs = (await _fundRepo.GetAllFundTransactions())
-                .Where(f => f.SenderID == f.ReceiverID && f.SenderID > 0 && f.TransactionDOC.Date >= date
-                            && !operatorUserIds.Contains(f.SenderID))
+            var selfLegs = (await _fundRepo.GetSelfLegsFrom(date))
+                .Where(f => !operatorUserIds.Contains(f.SenderID))
                 .Select(f => (f.WalletID, Day: f.TransactionDOC.Date,
                               Delta: f.Through == Through_DirectReverse ? -f.Amount : f.Amount))
                 .ToList();
@@ -172,22 +173,12 @@ namespace FintechApp.Services
             foreach (var g in networkWallets.GroupBy(w => w.WalletID))
             {
                 decimal currentTotal = g.Sum(w => w.Balance);
-                decimal onDayCredit = 0m, onDayDebit = 0m, afterDayNet = 0m, onDayNet = 0m;
-                foreach (var e in postings.Where(p => p.WalletID == g.Key))
-                {
-                    decimal delta = e.ClosingBalance - e.OpeningBalance;
-                    bool internalMove = IsInternalMove(e);
-                    if (e.DateTime.Date == date)
-                    {
-                        onDayNet += delta;
-                        if (internalMove) continue;
-                        if (delta >= 0) onDayCredit += delta; else onDayDebit += -delta;
-                    }
-                    else if (e.DateTime.Date > date)
-                    {
-                        afterDayNet += delta;
-                    }
-                }
+                // Per posting: delta = Closing − Opening. On the day it adds to the day's net and,
+                // unless it is an internal move (IsInternalMove), to Credit (delta ≥ 0) or Debit;
+                // after the day it adds to afterDayNet. Summed that way in SQL.
+                movement.TryGetValue(g.Key, out var m);
+                decimal onDayCredit = m?.OnDayCredit ?? 0m, onDayDebit = m?.OnDayDebit ?? 0m;
+                decimal afterDayNet = m?.AfterDayNet ?? 0m, onDayNet = m?.OnDayNet ?? 0m;
                 foreach (var leg in selfLegs.Where(l => l.WalletID == g.Key))
                 {
                     if (leg.Day == date) onDayNet += leg.Delta; else afterDayNet += leg.Delta;
@@ -203,14 +194,10 @@ namespace FintechApp.Services
                 wallets.OrderBy(w => w.WalletID).ToList());
         }
 
-        /// <summary>
-        /// A ledger row written by a user's own wallet-to-wallet transfer. Those legs describe
-        /// "Wallet Transfer" (WalletToWalletTransferService) and carry no operator.
-        /// </summary>
-        private static bool IsInternalMove(TransactionDetails e) =>
-            (e.DOCType ?? string.Empty).Contains("Wallet Transfer", StringComparison.OrdinalIgnoreCase)
-            || (e.TransactionDescription ?? string.Empty).Contains("Wallet Transfer", StringComparison.OrdinalIgnoreCase)
-            || (e.TransactionDescription ?? string.Empty).Contains("Wallet to Wallet", StringComparison.OrdinalIgnoreCase);
+        // An "internal move" is a ledger row written by a user's own wallet-to-wallet transfer: its
+        // DOCType or TransactionDescription says "Wallet Transfer" / "Wallet to Wallet"
+        // (WalletToWalletTransferService). Tested in SQL by
+        // TransactionDetailsRepository.AggregateWalletMovementFrom.
 
         /// <summary>Panel float for one day: what it opened with, closed with, and how it moved.</summary>
         private readonly record struct PanelFloat(decimal Opening, decimal Closing, decimal Credited, decimal Debited, List<PanelWalletDay> Wallets);
@@ -234,7 +221,9 @@ namespace FintechApp.Services
         {
             // Shared scoped DbContext — these awaits must not overlap.
             var wallets = await _walletRepo.GetByUserID(userId);
-            var ledger = await _ledgerRepo.GetByUserID(userId);
+            // Only the rows ForDate looks at (the day's, and the nearest one either side per wallet),
+            // not the account's whole ledger history.
+            var ledger = await _ledgerRepo.GetRowsAroundDay(userId, date);
             var names = (await _walletMasterRepo.SelectAll())
                 .GroupBy(w => w.WalletID)
                 .ToDictionary(g => g.Key, g => g.First().Name ?? string.Empty);
@@ -296,9 +285,10 @@ namespace FintechApp.Services
                 DateTime dateEnd = dateStart.AddDays(1).AddTicks(-1);
 
                 // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-                var txns = await _txnRepo.GetAll(0, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var allFunds = await _fundRepo.GetAllFundTransactions();
-                var allCharges = await _serviceChargeRepo.GetAll();
+                // The day's transactions summed IN SQL per (service, status) — never loaded.
+                var txns = await _txnRepo.AggregateByServiceStatus(TxnScope.All, dateStart, dateEnd);
+                var dayFunds = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
+                var dayCharges = await _serviceChargeRepo.GetForDay(dateStart);
 
                 var (aepsIds, matmIds, posIds, cmsIds) = await ResolveSummaryServiceIds();
                 var success = txns.Where(t => t.Status == StatusType.Success).ToList();
@@ -308,14 +298,14 @@ namespace FintechApp.Services
                 decimal cmsSuccess = success.Where(t => cmsIds.Contains(t.ServiceID)).Sum(t => t.Amount);
                 decimal totalSuccess = success.Sum(t => t.Amount);
                 decimal totalFailed = txns.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount);
-                decimal totalPending = txns.Where(t => IsPending(t)).Sum(t => t.Amount);
+                decimal totalPending = txns.Where(t => IsPending(t.Status)).Sum(t => t.Amount);
                 decimal totalCommission = success.Sum(t => t.AdminCommission);
                 // What the NETWORK was paid — the figure the operator reads against the surcharge
                 // it collected. (The operator's own margin is AdminCommission, reported as Admin Profit.)
-                decimal userCommission = success.Sum(t =>
-                    Math.Max(0m, t.RetailerCommission) + Math.Max(0m, t.DistributerCommission) + Math.Max(0m, t.SuperDistributerCommission));
-                decimal totalSurcharge = success.Sum(t => Math.Abs(t.Charge));
-                decimal totalTDS = success.Sum(t => t.RetailerTDS + t.DistributerTDS + t.SuperDistributerTDS);
+                // Per row: max(0, Retailer) + max(0, Distributer) + max(0, SuperDistributer).
+                decimal userCommission = success.Sum(t => t.PaidDownline);
+                decimal totalSurcharge = success.Sum(t => t.AbsCharge);
+                decimal totalTDS = success.Sum(t => t.TDS);
 
                 // Every one of these is panel-wide, to match the panel-wide Opening / Closing: the
                 // whole network's fund movement for the day, not just the admin's own transfers.
@@ -324,8 +314,8 @@ namespace FintechApp.Services
                 // two legs with the SAME user on both sides. It is their money changing pocket —
                 // where they keep it is their decision — not a fund movement, so it is counted in
                 // neither Fund Transfered nor Fund Deducted.
-                var fundsForDate = allFunds
-                    .Where(f => f.TransactionDOC.Date == dateStart && f.SenderID != f.ReceiverID)
+                var fundsForDate = dayFunds
+                    .Where(f => f.SenderID != f.ReceiverID)
                     .ToList();
                 decimal transferAmount = fundsForDate
                     .Where(f => f.Through == Through_RequestTransfer || f.Through == Through_DirectTransfer)
@@ -342,9 +332,7 @@ namespace FintechApp.Services
 
                 // Charges collected from the whole network — a company-wide figure for the admin,
                 // unlike the per-user figure the retailer/distributor variants report.
-                decimal serviceChargeTotal = allCharges
-                    .Where(c => c.DateTime.Date == dateStart)
-                    .Sum(c => c.Charge);
+                decimal serviceChargeTotal = dayCharges.Sum(c => c.Charge);
 
                 var panel = await ResolvePanelFloat(dateStart);
 
@@ -409,20 +397,19 @@ namespace FintechApp.Services
                 DateTime dateEnd = dateStart.AddDays(1).AddTicks(-1);
 
                 // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-                var txns = await _txnRepo.GetAll(userId, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var allFunds = await _fundRepo.GetAllFundTransactions();
-                var charges = await _serviceChargeRepo.GetByUserID(userId);
+                var txns = await _txnRepo.AggregateByServiceStatus(TxnScope.OwnOf(userId), dateStart, dateEnd);
+                var fundsForDate = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
+                var dayCharges = await _serviceChargeRepo.GetForDay(dateStart, userId);
 
                 var (aepsIds, _, _, _) = await ResolveSummaryServiceIds();
                 var success = txns.Where(t => t.Status == StatusType.Success).ToList();
                 decimal aepsSuccess = success.Where(t => aepsIds.Contains(t.ServiceID)).Sum(t => t.Amount);
                 decimal totalSuccess = success.Sum(t => t.Amount);
                 decimal totalFailed = txns.Where(t => t.Status == StatusType.Failed).Sum(t => t.Amount);
-                decimal totalPending = txns.Where(t => IsPending(t)).Sum(t => t.Amount);
+                decimal totalPending = txns.Where(t => IsPending(t.Status)).Sum(t => t.Amount);
                 decimal totalCommission = success.Sum(t => t.RetailerCommission);
                 decimal totalSurcharge = success.Sum(t => t.Charge);
 
-                var fundsForDate = allFunds.Where(f => f.TransactionDOC.Date == dateStart).ToList();
                 decimal purchaseAmount = fundsForDate
                     .Where(f => f.ReceiverID == userId && (f.Through == Through_RequestTransfer || f.Through == Through_DirectTransfer))
                     .Sum(f => f.Amount);
@@ -433,9 +420,7 @@ namespace FintechApp.Services
                     .Where(f => f.SenderID == userId && (f.Through == Through_DirectReverse || f.Through == Through_ReverseRequest))
                     .Sum(f => f.Amount);
 
-                decimal serviceChargeTotal = charges
-                    .Where(c => c.DateTime.Date == dateStart)
-                    .Sum(c => c.Charge);
+                decimal serviceChargeTotal = dayCharges.Sum(c => c.Charge);
 
                 var walletDays = await ResolveWalletDays(userId, dateStart);
                 var (day, liveBalance) = Combine(walletDays);
@@ -475,15 +460,14 @@ namespace FintechApp.Services
                 DateTime dateEnd = dateStart.AddDays(1).AddTicks(-1);
 
                 // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-                var txns = await _txnRepo.GetAll(userId, string.Empty, string.Empty, dateStart, dateEnd, 1, int.MaxValue);
-                var allFunds = await _fundRepo.GetAllFundTransactions();
-                var charges = await _serviceChargeRepo.GetByUserID(userId);
+                var txns = await _txnRepo.AggregateByServiceStatus(TxnScope.OwnOf(userId), dateStart, dateEnd);
+                var fundsForDate = await _fundRepo.GetByDocRange(dateStart, dateStart.AddDays(1));
+                var dayCharges = await _serviceChargeRepo.GetForDay(dateStart, userId);
 
                 var success = txns.Where(t => t.Status == StatusType.Success).ToList();
                 decimal totalCommission = success.Sum(t => t.DistributerCommission);
                 decimal totalSurcharge = success.Sum(t => t.Charge);
 
-                var fundsForDate = allFunds.Where(f => f.TransactionDOC.Date == dateStart).ToList();
                 decimal transferAmount = fundsForDate
                     .Where(f => f.SenderID == userId && (f.Through == Through_RequestTransfer || f.Through == Through_DirectTransfer))
                     .Sum(f => f.Amount);
@@ -497,9 +481,7 @@ namespace FintechApp.Services
                     .Where(f => f.ReceiverID == userId && (f.Through == Through_DirectReverse || f.Through == Through_ReverseRequest))
                     .Sum(f => f.Amount);
 
-                decimal serviceChargeTotal = charges
-                    .Where(c => c.DateTime.Date == dateStart)
-                    .Sum(c => c.Charge);
+                decimal serviceChargeTotal = dayCharges.Sum(c => c.Charge);
 
                 var walletDays = await ResolveWalletDays(userId, dateStart);
                 var (day, liveBalance) = Combine(walletDays);
@@ -525,9 +507,9 @@ namespace FintechApp.Services
         }
 
         // PENDING and PROCESS are the same state written by different generations of the code.
-        private static bool IsPending(TransactionMaster t) =>
-            t.Status.Equals("PENDING", StringComparison.OrdinalIgnoreCase)
-            || t.Status.Equals("PROCESS", StringComparison.OrdinalIgnoreCase);
+        private static bool IsPending(string status) =>
+            status.Equals("PENDING", StringComparison.OrdinalIgnoreCase)
+            || status.Equals("PROCESS", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// The closing block, identical for every role.

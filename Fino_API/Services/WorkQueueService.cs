@@ -1,3 +1,4 @@
+using FintechApp.Entities;
 using FintechApp.Helpers;
 using FintechApp.Interfaces.Repositories;
 using FintechApp.Interfaces.Services;
@@ -34,6 +35,8 @@ namespace FintechApp.Services
         private readonly IComplaintMasterRepository _complaintRepo;
         private readonly ITicketMasterRepository _ticketRepo;
         private readonly IAppNotificationService _notifications;
+        private readonly IServiceRepository _serviceRepo;
+        private readonly IMenuService _menu;
         private readonly Logger _logger = new();
 
         public WorkQueueService(
@@ -41,8 +44,12 @@ namespace FintechApp.Services
             IFundTransactionRepository fundRepo,
             IComplaintMasterRepository complaintRepo,
             ITicketMasterRepository ticketRepo,
-            IAppNotificationService notifications)
+            IAppNotificationService notifications,
+            IServiceRepository serviceRepo,
+            IMenuService menu)
         {
+            _serviceRepo = serviceRepo;
+            _menu = menu;
             _txnRepo = txnRepo;
             _fundRepo = fundRepo;
             _complaintRepo = complaintRepo;
@@ -78,32 +85,18 @@ namespace FintechApp.Services
         public async Task<WorkQueueResponse> GetCounts(KeyDataModel caller)
         {
             var queues = new List<WorkQueueCount>();
+
+            // A retailer gets no strip at all. Their pending recharges, complaints, tickets, alerts
+            // and fund requests each have a screen and a report of their own, and on a counter
+            // PC the row of chips under the header read as clutter, not as work to do. Empty
+            // queues make the client draw nothing (WorkQueueStrip renders null on an empty list).
+            if (caller.UserTypeID == UserTypeCode.Retailer)
+                return new WorkQueueResponse { Queues = queues, Total = 0 };
+
             bool runsQueue = RunsTheQueue(caller.UserTypeID);
 
             // ---------------------------------------------------------- transactions
-            // Only the people who can actually settle a stuck transaction are shown it. A retailer
-            // seeing "37 pending" they cannot touch is noise, and the number would be the whole
-            // platform's anyway.
-            if (runsQueue)
-            {
-                queues.Add(new WorkQueueCount
-                {
-                    Key = "pending-recharge",
-                    Label = "Pending recharges",
-                    Count = await Safe(() => _txnRepo.GetPendingCount()),
-                    Url = "/Pending",
-                    Tone = "danger",
-                });
-
-                queues.Add(new WorkQueueCount
-                {
-                    Key = "pending-dmt",
-                    Label = "Pending transfers",
-                    Count = await Safe(() => _txnRepo.GetPendingDMTCount()),
-                    Url = "/PendingDmt",
-                    Tone = "danger",
-                });
-            }
+            queues.AddRange(await PendingTransactionQueues(caller, runsQueue));
 
             // ----------------------------------------------------------------- fund
             // Two different questions, and which one a role cares about depends on which side of
@@ -192,18 +185,123 @@ namespace FintechApp.Services
         }
 
         /// <summary>
+        /// One chip per service kind (Recharge, Bill Payment, DMT, Payout, AEPS, ...) that has a
+        /// transaction still awaiting a final status. Nothing here names a service: the kinds come
+        /// from <see cref="ServiceKinds"/> over the admin's own ServiceMaster rows, so a service
+        /// created tomorrow is counted with no code change.
+        ///
+        /// Every kind the install actually sells (an active, displayed service) always gets its chip,
+        /// at zero too: operators read the strip as "recharge 0, DMT 0, bill 0" and a chip that only
+        /// appears when something is stuck looked like the platform was not counting that service at
+        /// all. "Other" stays hidden at zero - it is a catch-all, not a service anyone sells.
+        ///
+        /// Admin/support see the whole platform and land on the workbench that settles it. Every
+        /// other role sees only their own transactions and lands on that kind's report - and only
+        /// if their menu actually carries it, because every chip is a link.
+        /// </summary>
+        private async Task<List<WorkQueueCount>> PendingTransactionQueues(KeyDataModel caller, bool runsQueue)
+        {
+            var result = new List<WorkQueueCount>();
+            try
+            {
+                var counts = await _txnRepo.GetPendingCountsByService(runsQueue ? 0 : caller.UserID);
+                var services = (await _serviceRepo.GetAllServices()).Where(s => !s.IsDelete).ToList();
+                HashSet<string>? menuUrls = null; // read once, only for a non-admin caller
+
+                // Each service is counted under exactly ONE kind - the first it matches. Keyword
+                // matching lets a name hit two ("Postpaid Bill Payment" is both recharge and bill),
+                // and counting it twice would invent pending work. A service that matches no kind
+                // (a KYC verification, a payment gateway) is still pending money, so it is kept
+                // under "Other" rather than silently dropped.
+                const string Other = "OTHER";
+                string KindFor(ServiceMaster s) =>
+                    ServiceKinds.All.FirstOrDefault(k => k != ServiceKinds.None && ServiceKinds.Matches(s, k))
+                    ?? (string.IsNullOrWhiteSpace(s.ReportKind) ? Other : ServiceKinds.None);
+                var byKind = services.GroupBy(KindFor).ToDictionary(g => g.Key, g => g.ToList());
+
+                foreach (string kind in ServiceKinds.All.Append(Other))
+                {
+                    if (kind == ServiceKinds.None || !byKind.TryGetValue(kind, out var kindServices)) continue;
+                    int count = kindServices.Sum(s => counts.TryGetValue(s.ServiceID, out int c) ? c : 0);
+                    bool sold = kind != Other && kindServices.Any(s => s.IsActive && s.IsDisplay);
+                    if (count == 0 && !sold) continue;
+
+                    string? url;
+                    if (runsQueue)
+                    {
+                        url = kind == ServiceKinds.Recharge ? "/Pending"
+                            : kind == ServiceKinds.DMT ? "/PendingDmt"
+                            : "/PendingQueues";
+                    }
+                    else if (kind == Other)
+                    {
+                        continue; // no report screen of its own to send a downline user to
+                    }
+                    else
+                    {
+                        menuUrls ??= Flatten(await _menu.GetMenu(caller.UserTypeID, caller.UserID));
+                        url = MenuService.UrlsForService(kind).FirstOrDefault(u => menuUrls.Contains(u.ToLowerInvariant()));
+                        if (url == null) continue;
+                    }
+
+                    string label = KindLabel(kind, kindServices);
+                    result.Add(new WorkQueueCount
+                    {
+                        // Recharge/DMT keep their old keys so a remembered strip order still applies.
+                        Key = $"pending-{kind.ToLowerInvariant()}",
+                        Label = runsQueue ? $"Pending {label}" : $"My pending {label}",
+                        Count = count,
+                        Url = url,
+                        Tone = "danger",
+                    });
+                }
+            }
+            catch (Exception ex) { _logger.Write(ex); }
+            return result;
+        }
+
+        private static string KindLabel(string kind, List<ServiceMaster> kindServices)
+        {
+            // One service behind the kind → its own name is the word the operator uses.
+            if (kindServices.Count == 1 && !string.IsNullOrWhiteSpace(kindServices[0].Name))
+                return kindServices[0].Name;
+            return kind switch
+            {
+                ServiceKinds.Recharge => "Recharge",
+                ServiceKinds.DMT => "Money Transfer",
+                ServiceKinds.BBPS => "Bill Payment",
+                ServiceKinds.Payout => "Payout",
+                ServiceKinds.AEPS => "AEPS",
+                ServiceKinds.MicroATM => "Micro ATM",
+                ServiceKinds.CashDeposit => "Cash Deposit",
+                "OTHER" => "Other services",
+                _ => kind,
+            };
+        }
+
+        private static HashSet<string> Flatten(List<Responses.Menu.MenuItem> items)
+        {
+            var set = new HashSet<string>();
+            void Walk(IEnumerable<Responses.Menu.MenuItem> nodes)
+            {
+                foreach (var n in nodes)
+                {
+                    if (!string.IsNullOrWhiteSpace(n.Url)) set.Add(n.Url.Trim().ToLowerInvariant());
+                    if (n.Children != null) Walk(n.Children);
+                }
+            }
+            Walk(items);
+            return set;
+        }
+
+        /// <summary>
         /// Fund-load requests this user raised that nobody has decided yet. The raiser is the
         /// RECEIVER of the money (see FundService.RequestInsert), which is why this is not the
         /// same query as the approver's count.
         /// </summary>
         private Task<int> MyPendingFundRequests(int userId) =>
-            Safe(async () =>
-            {
-                var all = await _fundRepo.GetAllFundTransactions();
-                return all.Count(f => f.ReceiverID == userId
-                    && f.Status == FundStatusProcess
-                    && (f.Type == FundTypeTransferRequest || f.Type == FundTypeReverseRequest));
-            });
+            Safe(() => _fundRepo.GetPendingRaisedCount(userId, FundStatusProcess,
+                FundTypeTransferRequest, FundTypeReverseRequest));
 
         // Spellings owned by FundService; repeated here rather than made public, so this read-only
         // counter cannot become a reason to change how the fund module writes them.

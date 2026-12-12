@@ -39,7 +39,7 @@ export function normalizeKind(kind: unknown): string {
 
 export const RULE_STATUS_OPTIONS = [
   { value: 'SUCCESS', label: 'Success' },
-  { value: 'FAILED', label: 'Failed' },
+  { value: 'FAILED', label: 'Failed / Refund (try next provider)' },
   { value: 'PENDING', label: 'Pending' },
 ] as const;
 
@@ -52,7 +52,8 @@ export const STATUS_BADGE: Record<string, string> = {
 export function normalizeRuleStatus(status: unknown): string {
   const s = String(status ?? '').trim().toUpperCase();
   if (s.startsWith('SUCCESS') || s === 'OK') return 'SUCCESS';
-  if (s.startsWith('FAIL')) return 'FAILED';
+  // Mirrors the gateway: a refund / reversal / rejection reply is a failure (route on, or refund).
+  if (/^(FAIL|REFUND|REVERS|REJECT|CANCEL)/.test(s)) return 'FAILED';
   return 'PENDING';
 }
 

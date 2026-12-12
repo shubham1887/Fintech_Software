@@ -28,6 +28,12 @@ namespace FintechApp.Responses.CashCollection
         /// <summary>When the balance last moved, so a stale debt is visible as stale.</summary>
         public DateTime? LastMovementDate { get; set; }
 
+        /// <summary>The admin has given this user the cash-collection facility.</summary>
+        public bool IsCashCollectionEnabled { get; set; }
+
+        /// <summary>How many users sit directly under this one — the screen offers to open them.</summary>
+        public int DirectDownlineCount { get; set; }
+
         // ── Ageing ───────────────────────────────────────────────────────────────────────
         //
         // The balance alone does not say whether an account is a problem: ₹50,000 taken

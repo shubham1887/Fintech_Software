@@ -13,6 +13,12 @@ export interface ReportColumn {
    * Cr / Dr marker and a colour, instead of a leading minus that reads as a negative balance.
    */
   type?: 'text' | 'money' | 'signedMoney' | 'plusMinusMoney' | 'date' | 'status' | 'bold' | 'image' | 'number' | 'serial';
+  /**
+   * A second field shown under the main value in the same cell, smaller and muted — a person's
+   * mobile under their name, an IFSC under the bank. Keeps one identity in one column instead of
+   * spreading it over two. Export still writes it as its own column.
+   */
+  subKey?: string;
   /** Visible only for these UserTypeIDs (omit = visible to all roles). */
   roles?: number[];
   /**

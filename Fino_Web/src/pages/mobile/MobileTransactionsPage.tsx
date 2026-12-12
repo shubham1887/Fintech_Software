@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { ChevronDown, Search, SlidersHorizontal } from 'lucide-react';
 import { selectReport, type ReportFilter, type TransactionRow } from '@/api/transactionReport.api';
 import { fetchCatalog } from '@/api/catalog.api';
@@ -21,7 +20,6 @@ import { Skeleton } from '@/components/ui/Skeleton';
  */
 
 const TODAY = apiDate(new Date());
-const WEEK_AGO = apiDate(subDays(new Date(), 7));
 
 const STATUS_CHIPS = [
   { label: 'All', value: '' },
@@ -41,7 +39,7 @@ function statusTone(status?: string): string {
 
 export default function MobileTransactionsPage() {
   const [filter, setFilter] = useState<ReportFilter>({
-    fromDate: WEEK_AGO,
+    fromDate: TODAY,
     toDate: TODAY,
     serviceType: '',
     status: '',

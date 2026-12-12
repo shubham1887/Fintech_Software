@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { Search } from 'lucide-react';
 import { selectReport, type ReportFilter, type TransactionRow } from '@/api/transactionReport.api';
 import { apiDate, dateTime, inr } from '@/lib/format';
@@ -12,10 +11,10 @@ import { Button } from '@/components/ui/Button';
 import { StatusBadge } from '@/components/ui/Badge';
 import { DataTable, type Column } from '@/components/ui/DataTable';
 import { useIsMobileApp } from '@/lib/native';
+import { useDmtEnabled } from '@/lib/dmt';
 import MobileTransactionsPage from '@/pages/mobile/MobileTransactionsPage';
 
 const TODAY = apiDate(new Date());
-const WEEK_AGO = apiDate(subDays(new Date(), 7));
 
 const COLUMNS: Column<TransactionRow>[] = [
   { key: 'id', header: 'Txn ID', render: (r) => r.TransactionMasterID ?? r.TxnID ?? '—' },
@@ -32,9 +31,10 @@ const COLUMNS: Column<TransactionRow>[] = [
 ];
 
 export default function TransactionsPage() {
+  const dmtOn = useDmtEnabled();
   const isMobile = useIsMobileApp();
   const [draft, setDraft] = useState<ReportFilter>({
-    fromDate: WEEK_AGO,
+    fromDate: TODAY,
     toDate: TODAY,
     serviceType: '',
     status: '',
@@ -85,7 +85,7 @@ export default function TransactionsPage() {
             <Select label="Service" value={draft.serviceType} onChange={(e) => update({ serviceType: e.target.value })}>
               <option value="">All</option>
               <option value="RECHARGE">Recharge</option>
-              <option value="DMT">DMT</option>
+              {dmtOn && <option value="DMT">DMT</option>}
               <option value="AEPS">AEPS</option>
               <option value="PAYOUT">Payout</option>
             </Select>

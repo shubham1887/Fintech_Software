@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
@@ -36,7 +37,9 @@ export function SlabAssignScreen({ def }: CustomScreenProps) {
   const qc = useQueryClient();
   const [userId, setUserId] = useState('');
   const [slabId, setSlabId] = useState('');
-  const [query, setQuery] = useState('');
+  // Commission Slabs links here with ?slab=<name> to show who holds that slab.
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(() => params.get('slab') ?? '');
   const [editing, setEditing] = useState<{ id: number; userId: number; slabId: string } | null>(null);
 
   const usersQ = useQuery({ queryKey: ['crud', 'Users/Select', USER_LIST], queryFn: () => fetchList('Users/Select', USER_LIST), staleTime: 60_000 });

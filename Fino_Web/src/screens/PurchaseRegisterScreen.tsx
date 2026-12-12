@@ -6,7 +6,7 @@ import {
 import { apiPost } from '@/lib/apiClient';
 import { inr, dateOnly, apiDate } from '@/lib/format';
 import { useCsvDownload } from '@/lib/exportAll';
-import { canOperate, currentFyRange } from '@/lib/gstDocs';
+import { canOperate, todayRange } from '@/lib/gstDocs';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -206,7 +206,7 @@ export function PurchaseRegisterScreen({ def }: CustomScreenProps) {
   const qc = useQueryClient();
   const mayWrite = canOperate(user?.UserTypeID);
 
-  const fy = currentFyRange();
+  const fy = todayRange();
   const [from, setFrom] = useState(fy.from);
   const [to, setTo] = useState(fy.to);
   const [applied, setApplied] = useState({ from: fy.from, to: fy.to });

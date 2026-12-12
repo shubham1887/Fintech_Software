@@ -29,11 +29,13 @@ interface ProviderForm {
   ProviderUniqueID: string;
   SupportNumber: string;
   LowBalanceAmount: string;
+  /** Manual hold desk: never called; a transaction routed to it waits as PENDING. */
+  IsManualHold: boolean;
 }
 
 const EMPTY_FORM: ProviderForm = {
   ProviderName: '', ProviderUrl: '', IPAddress: '', LoginID: '', Token: '', ProviderUniqueID: '',
-  SupportNumber: '', LowBalanceAmount: '0',
+  SupportNumber: '', LowBalanceAmount: '0', IsManualHold: false,
 };
 
 /**
@@ -84,6 +86,22 @@ const GATEWAY_HINTS: GatewayHint[] = [
     login: { label: 'Login / member ID (Nexmint: client_id)', placeholder: 'Nexmint client_id' },
     token: { label: 'API token / key (Nexmint: client_secret)', placeholder: 'Nexmint client_secret' },
     unique: { label: 'Auth code (Nexmint: webhook secret)', placeholder: 'Nexmint webhook secret' },
+  },
+  {
+    marker: 'rabipay',
+    note: (
+      <>
+        RabiPay payout gateway (payout as DMT) — credentials live here. Map: <b>Login</b> = client_id,
+        <b> API token</b> = client_secret, <b>Auth code</b> = the <b>jwt_secret</b> you set in RabiPay&apos;s
+        Webhook Configuration (a different key — it signs the callbacks, not the API calls). Leave
+        <b> Base URL</b> blank for live, or enter <code>https://api.rabipay.in/api/v1/gateway/sandbox</code> to
+        test without moving money. Get this server&apos;s IP whitelisted at RabiPay, give them the
+        callback URL below, and link this provider from Settings → DMT Settings with <b>Payout DMT</b> ticked.
+      </>
+    ),
+    login: { label: 'Login / member ID (RabiPay: client_id)', placeholder: 'RabiPay client_id' },
+    token: { label: 'API token / key (RabiPay: client_secret)', placeholder: 'RabiPay client_secret' },
+    unique: { label: 'Auth code (RabiPay: webhook jwt_secret)', placeholder: 'RabiPay webhook jwt_secret' },
   },
 ];
 
@@ -190,6 +208,7 @@ export function ProviderHubScreen() {
       ProviderUniqueID: String(getField(row, 'ProviderUniqueID') ?? ''),
       SupportNumber: String(getField(row, 'SupportNumber') ?? ''),
       LowBalanceAmount: String(getField(row, 'LowBalanceAmount') ?? '0'),
+      IsManualHold: Boolean(getField(row, 'IsManualHold')),
     });
     setFormOpen(true);
   };
@@ -224,13 +243,17 @@ export function ProviderHubScreen() {
       }
       // ProviderMaster updates are field-level — send one call per changed field.
       const id = Number(getField(editing, 'ProviderID'));
-      const fields: (keyof ProviderForm)[] = [
+      const fields: (Exclude<keyof ProviderForm, 'IsManualHold'>)[] = [
         'ProviderName', 'ProviderUrl', 'IPAddress', 'LoginID', 'Token', 'ProviderUniqueID', 'SupportNumber', 'LowBalanceAmount',
       ];
       for (const name of fields) {
         const before = String(getField(editing, name) ?? '');
         if (before === form[name]) continue;
         const res = await apiPost('ProviderMaster/Update', { ProviderID: id, FieldName: name, NewValue: form[name] });
+        if (!res.ok) return res;
+      }
+      if (Boolean(getField(editing, 'IsManualHold')) !== form.IsManualHold) {
+        const res = await apiPost('ProviderMaster/Update', { ProviderID: id, FieldName: 'IsManualHold', NewValue: String(form.IsManualHold) });
         if (!res.ok) return res;
       }
       return { ok: true, status: 'SUCCESS', message: 'Provider updated.', data: null };
@@ -382,6 +405,9 @@ export function ProviderHubScreen() {
                               tone="bg-info-50 text-info-600"
                             />
                           )}
+                          {Boolean(getField(row, 'IsManualHold')) && (
+                            <Pill text="Manual hold" tone="bg-amber-50 text-amber-700" />
+                          )}
                         </div>
                         <p className="max-w-[260px] truncate text-xs text-slate-400" title={String(getField(row, 'ProviderUrl') ?? '')}>
                           {Boolean(getField(row, 'IsCodedIntegration')) && !String(getField(row, 'ProviderUrl') ?? '')
@@ -500,6 +526,16 @@ export function ProviderHubScreen() {
                 </Button>
               </div>
             </div>
+          )}
+          {!(editing && getField(editing, 'IsCodedIntegration')) && (
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-sm sm:col-span-2">
+              <input type="checkbox" className="mt-0.5 size-4 accent-brand-600" checked={form.IsManualHold}
+                onChange={(e) => setForm((f) => ({ ...f, IsManualHold: e.target.checked }))} />
+              <span>
+                <span className="font-medium text-slate-800">Manual hold desk</span>
+                <span className="block text-xs text-slate-500">Never called. A transaction that reaches this provider in a routing sequence waits as PENDING for you to settle by hand. Put it last in the sequence.</span>
+              </span>
+            </label>
           )}
           <div className="flex items-end justify-end gap-2 sm:col-span-2">
             <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancel</Button>

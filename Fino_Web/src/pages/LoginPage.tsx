@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Lock, ShieldCheck, Smartphone, TrendingUp, Zap } from 'lucide-react';
+import { ArrowRight, Lock, MapPin, ShieldCheck, Smartphone, TrendingUp, Zap } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useBrand } from '@/theme/BrandProvider';
 import { useToast } from '@/components/ui/Toast';
@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/Button';
 import { BrandLockup } from '@/components/ui/BrandMark';
 import { roleLabel } from '@/lib/roles';
 import type { LoginProfileOption } from '@/types/auth';
+import { getConfig } from '@/lib/runtimeConfig';
+import { lastLocationStatus, requestLocation, type LocationStatus } from '@/api/auth.api';
 
 const schema = z.object({
   mobileNumber: z.string().regex(/^\d{10}$/, 'Enter a valid 10-digit mobile number'),
@@ -23,6 +25,7 @@ type FormValues = z.infer<typeof schema>;
 export default function LoginPage() {
   const { isAuthenticated, signIn, completeTwoFactor, switchProfile } = useAuth();
   const { appName, loginHeadline, loginSubtext } = useBrand();
+  const loginFeatures = readLoginFeatures();
   const navigate = useNavigate();
   const location = useLocation();
   const toast = useToast();
@@ -45,6 +48,10 @@ export default function LoginPage() {
   const [pending, setPending] = useState<FormValues | null>(null);
   const [code, setCode] = useState('');
   const [codeBusy, setCodeBusy] = useState(false);
+
+  // Set when a sign-in was refused for want of a location; holds why the browser had none.
+  const [locationHelp, setLocationHelp] = useState<LocationStatus | null>(null);
+  const [locationBusy, setLocationBusy] = useState(false);
 
   /**
    * "Continue as" — shown only to someone whose mobile number carries two roles.
@@ -77,6 +84,32 @@ export default function LoginPage() {
       return;
     }
     toast.error(res.message);
+    showLocationHelpIfNeeded(res.message);
+  };
+
+  /**
+   * The server can be set to refuse a sign-in that carries no location. When it does and this
+   * browser sent none, say why and how to fix it - a bare refusal is not something a retailer
+   * can act on. Nothing shows when location was sent, or when the refusal was about something else.
+   */
+  const showLocationHelpIfNeeded = (message: string) => {
+    const status = lastLocationStatus();
+    setLocationHelp(status !== 'ok' && /location/i.test(message ?? '') ? status : null);
+  };
+
+  const onAllowLocation = async () => {
+    setLocationBusy(true);
+    try {
+      const status = await requestLocation();
+      if (status === 'ok') {
+        setLocationHelp(null);
+        toast.success('Location is on. Please sign in again.');
+      } else {
+        setLocationHelp(status);
+      }
+    } finally {
+      setLocationBusy(false);
+    }
   };
 
   const onSubmitCode = async (e: React.FormEvent) => {
@@ -96,6 +129,7 @@ export default function LoginPage() {
         return;
       }
       toast.error(res.message);
+      showLocationHelpIfNeeded(res.message);
       setCode('');
     } finally {
       setCodeBusy(false);
@@ -133,9 +167,9 @@ export default function LoginPage() {
             <h1 className="font-display text-4xl font-extrabold leading-tight">{loginHeadline}</h1>
             <p className="mt-4 text-ink-300">{loginSubtext}</p>
             <ul className="mt-8 space-y-3 text-sm text-ink-200">
-              <Feature icon={Zap} text="Real-time recharge & money-movement pipelines" />
-              <Feature icon={ShieldCheck} text="AES-encrypted, session-verified API access" />
-              <Feature icon={TrendingUp} text="Live dashboards & reconciliation reports" />
+              {loginFeatures.map((text, i) => (
+                <Feature key={i} icon={FEATURE_ICONS[i % FEATURE_ICONS.length]} text={text} />
+              ))}
             </ul>
           </div>
 
@@ -261,6 +295,28 @@ export default function LoginPage() {
             <Button type="submit" size="lg" loading={isSubmitting} className="w-full">
               Sign in
             </Button>
+
+            {locationHelp && (
+              <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                <p className="flex items-center gap-2 font-semibold">
+                  <MapPin className="size-4 shrink-0" /> Allow location to sign in
+                </p>
+                <p className="mt-1.5 leading-relaxed">
+                  {locationHelp === 'denied'
+                    ? `Location is blocked for ${appName}. In a browser, click the lock icon beside the address bar, set Location to "Allow" and reload. In the mobile app, open Settings › Apps › ${appName} › Permissions and allow Location.`
+                    : locationHelp === 'insecure'
+                      ? 'This page is not open on a secure (https) address, so the browser will not share a location. Open the https address of this site and sign in again.'
+                      : locationHelp === 'unsupported'
+                        ? 'This browser cannot share a location. Please use an up-to-date Chrome, Edge, Firefox or Safari, or the mobile app.'
+                        : 'Your location could not be read. Turn on Location / GPS on this device, press the button below and choose "Allow" when asked.'}
+                </p>
+                {locationHelp !== 'insecure' && locationHelp !== 'unsupported' && (
+                  <Button type="button" variant="secondary" size="sm" loading={locationBusy} className="mt-3" onClick={onAllowLocation}>
+                    Allow location
+                  </Button>
+                )}
+              </div>
+            )}
           </form>
 
           <p className="mt-6 text-center text-sm text-slate-500">
@@ -279,6 +335,20 @@ export default function LoginPage() {
       </div>
     </div>
   );
+}
+
+const FEATURE_ICONS = [Zap, ShieldCheck, TrendingUp];
+const DEFAULT_LOGIN_FEATURES = [
+  'Real-time recharge & bill-payment pipelines',
+  'AES-encrypted, session-verified API access',
+  'Live dashboards & reconciliation reports',
+];
+
+/** Per-install bullet lines from config.json, else the stock ones. */
+function readLoginFeatures(): string[] {
+  const list = getConfig().loginFeatures;
+  const clean = Array.isArray(list) ? list.filter((t) => typeof t === 'string' && t.trim()).slice(0, 3) : [];
+  return clean.length ? clean : DEFAULT_LOGIN_FEATURES;
 }
 
 function Feature({ icon: Icon, text }: { icon: typeof Zap; text: string }) {

@@ -1500,7 +1500,7 @@ namespace FintechApp.Services
                 var operators = await _operatorRepo.GetAllOperators();
                 string NameOf(int? id) => id is int i && i > 0
                     ? users.FirstOrDefault(u => u.UserMasterID == i) is UserMaster u
-                        ? (!string.IsNullOrWhiteSpace(u.FirmName) ? u.FirmName : u.PersonName ?? $"User {i}")
+                        ? (PartyName.Of(u) is { Length: > 0 } n ? n : $"User {i}")
                         : $"User {i}"
                     : "Admin";
 

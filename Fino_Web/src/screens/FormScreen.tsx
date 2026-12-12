@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { CheckCircle2, ListChecks, ShieldCheck } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
@@ -23,6 +24,24 @@ export function FormScreen({ title, subtitle, form }: { title: string; subtitle?
   const requiredFields = form.fields.filter((f) => f.required && f.type !== 'hidden');
   // Bumped on every successful submit so the DynamicForm remounts and clears its fields.
   const [formKey, setFormKey] = useState(0);
+  // A link may open the form with fields already chosen (?ReceiverID=12 from the user list's
+  // "Fund transfer"). Only names that are fields of this form are taken; the first submit
+  // clears them like any other value.
+  const [params] = useSearchParams();
+  const prefill = useMemo(() => {
+    const out: Record<string, unknown> = {};
+    for (const f of form.fields) {
+      const v = params.get(f.name);
+      if (v !== null && v !== '') out[f.name] = /^\d+$/.test(v) ? Number(v) : v;
+    }
+    return out;
+  }, [params, form.fields]);
+  // A prefilled user picker is told which user it was opened for, so that user is in its list
+  // even when the list is scoped narrower (the fund pickers show the direct downline).
+  const fields = useMemo(() => form.fields.map((f) =>
+    prefill[f.name] !== undefined && f.optionsEndpoint === 'Users/SelectFundTargets'
+      ? { ...f, optionsPayload: { ...(f.optionsPayload ?? {}), IncludeUserID: prefill[f.name] } }
+      : f), [form.fields, prefill]);
 
   const mut = useMutation({
     mutationFn: (values: Row) => apiPost(form.endpoint, values),
@@ -52,7 +71,8 @@ export function FormScreen({ title, subtitle, form }: { title: string; subtitle?
             {form.description && <p className="mb-5 text-sm text-slate-500">{form.description}</p>}
             <DynamicForm
               key={formKey}
-              fields={form.fields}
+              fields={fields}
+              initial={formKey === 0 ? prefill : undefined}
               submitting={mut.isPending}
               submitLabel={form.submitLabel ?? 'Submit'}
               onSubmit={(v) => mut.mutate(v)}

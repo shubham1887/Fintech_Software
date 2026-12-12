@@ -59,6 +59,11 @@ namespace FintechApp.Helpers
                                  .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
                                  .ToList();
 
+            // A database this installer built from 10_schema.sql: its columns came from the EF model
+            // with no SQL defaults, while every later patch's hand-written INSERT assumes them.
+            var installerBuilt = applied.ContainsKey(SchemaScript)
+                || files.Any(f => string.Equals(Path.GetFileName(f), SchemaScript, StringComparison.OrdinalIgnoreCase));
+
             var ran = 0;
             foreach (var file in files)
             {
@@ -83,6 +88,9 @@ namespace FintechApp.Helpers
                 var scriptTimer = Stopwatch.StartNew();
                 try
                 {
+                    if (installerBuilt && !string.Equals(name, SchemaScript, StringComparison.OrdinalIgnoreCase))
+                        await EnsureSeedFriendlyDefaultsAsync(conn, logger);
+
                     foreach (var batch in SplitOnGo(sql))
                     {
                         await using var cmd = conn.CreateCommand();
@@ -161,6 +169,59 @@ namespace FintechApp.Helpers
             logger.LogDebug("Database bootstrap: install lock acquired ({Result}).", result);
         }
 
+        private const string SchemaScript = "10_schema.sql";
+
+        /// <summary>
+        /// Gives every NOT NULL column that has no default a neutral one (0 / '' / now; IsActive = 1).
+        ///
+        /// Why: 10_schema.sql is generated from the EF model, which creates DateTime, UpdatedateTime,
+        /// IsDeleted, SubModeID... as NOT NULL without defaults, while the shipped patches seed rows
+        /// with INSERTs that leave those columns out. On a brand-new database that made patch 53 and
+        /// patch 66 fail with "Cannot insert the value NULL", so no new client could install. The
+        /// patches are SHA-locked and cannot be edited, so the database is made to accept them.
+        ///
+        /// Harmless to the application: EF always writes every column, so a default is only ever
+        /// used by hand-written SQL. Only ADDs constraints, never changes one. UserMasters is left
+        /// out because the first-admin seed builds its column list from "required, no default".
+        /// Runs only on databases this installer built (10_schema.sql in the history).
+        /// </summary>
+        private static async Task EnsureSeedFriendlyDefaultsAsync(SqlConnection conn, ILogger logger)
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 0;
+            cmd.CommandText = $@"
+SET NOCOUNT ON;
+DECLARE @sql nvarchar(max) = N'';
+SELECT @sql = @sql + N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
+     + N' ADD CONSTRAINT ' + QUOTENAME(LEFT(N'DF_boot_' + t.name + N'_' + c.name, 128))
+     + N' DEFAULT (' +
+       CASE
+           WHEN c.name = N'IsActive' AND ty.name = N'bit' THEN N'1'
+           WHEN ty.name IN (N'int',N'bigint',N'smallint',N'tinyint',N'bit',N'decimal',N'numeric',N'float',N'real',N'money',N'smallmoney') THEN N'0'
+           WHEN ty.name IN (N'datetime',N'datetime2',N'date',N'smalldatetime',N'datetimeoffset') THEN N'SYSUTCDATETIME()'
+           WHEN ty.name = N'uniqueidentifier' THEN N'NEWID()'
+           ELSE N''''''
+       END
+     + N') FOR ' + QUOTENAME(c.name) + N';' + NCHAR(10)
+FROM sys.columns c
+JOIN sys.tables  t  ON t.object_id = c.object_id
+JOIN sys.schemas s  ON s.schema_id = t.schema_id
+JOIN sys.types   ty ON ty.user_type_id = c.user_type_id
+WHERE s.name = N'dbo'
+  AND t.is_ms_shipped = 0
+  AND t.name NOT IN (N'UserMasters', N'{HistoryTable}', N'__EFMigrationsHistory')
+  AND c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
+  AND ty.name IN (N'int',N'bigint',N'smallint',N'tinyint',N'bit',N'decimal',N'numeric',N'float',N'real',N'money',N'smallmoney',
+                  N'datetime',N'datetime2',N'date',N'smalldatetime',N'datetimeoffset',N'uniqueidentifier',
+                  N'varchar',N'nvarchar',N'char',N'nchar')
+  AND NOT EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+                  WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id);
+IF @sql <> N'' EXEC sp_executesql @sql;
+SELECT @@ROWCOUNT;";
+            await cmd.ExecuteNonQueryAsync();
+            logger.LogDebug("Database bootstrap: seed-friendly column defaults ensured.");
+        }
+
         private static async Task EnsureHistoryTableAsync(SqlConnection conn)
         {
             await using var cmd = conn.CreateCommand();
@@ -228,15 +289,20 @@ END;";
 SET NOCOUNT ON;
 
 -- User types. The ids are referenced by role checks in code, so they are inserted explicitly.
-IF NOT EXISTS (SELECT 1 FROM UserTypeMasters)
+-- Per id, not only-when-the-table-is-empty: 56_seed_accountant_user_type.sql adds type 9 before
+-- this runs, and the old empty-table check then skipped 1-6, so the admin INSERT hit the FK.
+IF EXISTS (SELECT 1 FROM (VALUES (1),(2),(3),(4),(5),(6)) v(id) WHERE NOT EXISTS (SELECT 1 FROM UserTypeMasters u WHERE u.UserTypeID = v.id))
 BEGIN
     SET IDENTITY_INSERT UserTypeMasters ON;
-    INSERT INTO UserTypeMasters (UserTypeID, UserType, AliasName, IsActive, [DateTime], UpdatedateTime, IsDeleted) VALUES
-     (1,'Admin','Admin',1,GETDATE(),GETDATE(),0),
-     (2,'Super Distributor','SuperDist',1,GETDATE(),GETDATE(),0),
-     (3,'Distributor','Distrib',1,GETDATE(),GETDATE(),0),
-     (4,'Retailer','Retailer',1,GETDATE(),GETDATE(),0),
-     (5,'API User','ApiUser',1,GETDATE(),GETDATE(),0);
+    INSERT INTO UserTypeMasters (UserTypeID, UserType, AliasName, IsActive, [DateTime], UpdatedateTime, IsDeleted)
+    SELECT v.id, v.name, v.alias, 1, GETDATE(), GETDATE(), 0
+    FROM (VALUES (1,'Admin','Admin'),
+                 (2,'Super Distributor','SuperDist'),
+                 (3,'Distributor','Distrib'),
+                 (4,'Retailer','Retailer'),
+                 (5,'API User','ApiUser'),
+                 (6,'Support','Support')) v(id, name, alias)
+    WHERE NOT EXISTS (SELECT 1 FROM UserTypeMasters u WHERE u.UserTypeID = v.id);
     SET IDENTITY_INSERT UserTypeMasters OFF;
 END;
 

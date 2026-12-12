@@ -16,6 +16,7 @@ namespace FintechApp.Services
         private readonly IServiceRepository _serviceRepository;
         private readonly IVerificationDocumentConfigRepository _documentConfigRepository;
         private readonly ISystemDowntimeService _downtime;
+        private readonly IWalletServiceMappingRepository _walletServiceRepository;
 
         public UserServiceAccessService(
             IUserServiceMappingRepository mappingRepository,
@@ -23,7 +24,8 @@ namespace FintechApp.Services
             ISettingMasterRepository settingRepository,
             IServiceRepository serviceRepository,
             IVerificationDocumentConfigRepository documentConfigRepository,
-            ISystemDowntimeService downtime)
+            ISystemDowntimeService downtime,
+            IWalletServiceMappingRepository walletServiceRepository)
         {
             _mappingRepository = mappingRepository;
             _userRepository = userRepository;
@@ -31,6 +33,27 @@ namespace FintechApp.Services
             _serviceRepository = serviceRepository;
             _documentConfigRepository = documentConfigRepository;
             _downtime = downtime;
+            _walletServiceRepository = walletServiceRepository;
+        }
+
+        public async Task<HashSet<int>> GetHiddenWalletIDs(int userID)
+        {
+            var hidden = new HashSet<int>();
+            var grants = await GetGrants(userID);
+            if (grants == null) return hidden; // admin / support / never-configured user: every wallet
+
+            // A wallet goes only when EVERY live service that pays from it is Off for this user.
+            // One granted (or merely locked) service keeps it, so a user never loses sight of a
+            // balance they still spend from. A wallet with no live service mapped is left alone.
+            var mappings = await _walletServiceRepository.GetAll();
+            foreach (var wallet in mappings
+                         .Where(m => m.ServiceMaster != null && !m.ServiceMaster.IsDeleted)
+                         .GroupBy(m => m.WalletID))
+            {
+                if (wallet.All(m => Resolve(grants, m.ServiceID) == ServiceAccess.NotGranted))
+                    hidden.Add(wallet.Key);
+            }
+            return hidden;
         }
 
         public async Task<Dictionary<int, bool>?> GetGrants(int userID)

@@ -105,6 +105,18 @@ namespace FintechApp.Entities
         [Column(TypeName = "decimal(18,2)")]
         public decimal GrandTotal { get; set; }
 
+        // ── TDS the counterparty deducts from what it pays on this document ──
+        // Set on a provider-commission invoice: Pay1 pays GrandTotal less this. 0 elsewhere.
+
+        [Column(TypeName = "varchar(20)")]
+        public string TDSSectionCode { get; set; } = string.Empty;
+
+        [Column(TypeName = "decimal(9,4)")]
+        public decimal TDSRatePercent { get; set; }
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal TDSAmount { get; set; }
+
         // ── Credit / debit notes ───────────────────────────────────────────────────────
 
         /// <summary>The document being corrected. Set only on a note.</summary>

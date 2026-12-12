@@ -1,6 +1,5 @@
 import { apiPost } from '@/lib/apiClient';
 import { apiDate } from '@/lib/format';
-import { subDays } from 'date-fns';
 
 export interface ReportFilters {
   fromDate: string;
@@ -26,7 +25,7 @@ export interface ReportPage {
 
 export function defaultReportFilters(): ReportFilters {
   return {
-    fromDate: apiDate(subDays(new Date(), 7)),
+    fromDate: apiDate(new Date()),
     toDate: apiDate(new Date()),
     status: '',
     serviceType: '',

@@ -23,9 +23,11 @@ namespace FintechApp.Controllers
         private readonly IUserRepository _userRepository;
         private readonly IReportAnalyticsService _analytics;
         private readonly IAppNotificationService _appNotifications;
+        private readonly IOutstandingService _outstanding;
 
-        public UsersController(IConfiguration configuration, IUserService userService, IUserRepository userRepository, IReportAnalyticsService analytics, IAppNotificationService appNotifications)
+        public UsersController(IConfiguration configuration, IUserService userService, IUserRepository userRepository, IReportAnalyticsService analytics, IAppNotificationService appNotifications, IOutstandingService outstanding)
         {
+            _outstanding = outstanding;
             _logger = new Logger();
             _encryptDecrypt = new EncryptDecrypt(
                 configuration["Encryption:Key"] ?? string.Empty,
@@ -709,6 +711,99 @@ namespace FintechApp.Controllers
 
         // Recipients a user can raise a fund request to: their parent chain up to admin, plus admin.
         // Value field is named "ParentID" (the recipient's UserMasterID) to match the UI dropdown.
+        public class FundTargetsRequest
+        {
+            /// <summary>Admin / support only: list the whole network rather than the direct downline.</summary>
+            public bool IncludeNetwork { get; set; }
+
+            /// <summary>A user the screen was opened for (the user list's Fund transfer). Added to
+            /// the list when the caller may fund them, so the picker can show who was chosen.</summary>
+            public int IncludeUserID { get; set; }
+        }
+
+        /// <summary>
+        /// The users a fund transfer, a fund reversal or a reverse request may be aimed at.
+        ///
+        /// Funds and credit move along one edge of the network, so the list is the caller's DIRECT
+        /// downline. Admin and support may widen it to the whole network (IncludeNetwork) — the
+        /// admin still funds anyone — but they open on their own direct users. A distributor tier
+        /// with the cash-collection facility sees only their direct downline; one without it keeps
+        /// the whole downline it had before.
+        /// </summary>
+        [HttpPost("SelectFundTargets")] public async Task<APIResponse> SelectFundTargets([FromForm] APIRequest apiRequest)
+        {
+            KeyDataModel? keyDataModel;
+            FundTargetsRequest? request;
+            try
+            {
+                keyDataModel = JsonConvert.DeserializeObject<KeyDataModel>(_encryptDecrypt.Decrypt(apiRequest.KeyData));
+                string raw = string.IsNullOrWhiteSpace(apiRequest.Request) ? "{}" : _encryptDecrypt.Decrypt(apiRequest.Request);
+                request = JsonConvert.DeserializeObject<FundTargetsRequest>(string.IsNullOrWhiteSpace(raw) ? "{}" : raw) ?? new FundTargetsRequest();
+            }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetFailResponse(Messages.Common.Message.ExceptionOccured); }
+            if (keyDataModel == null) return ResponseProcess.GetFailResponse(Messages.Common.Message.InvalidRequest);
+            string fail = keyDataModel.IsValidModalState();
+            if (!fail.EqualsIgnoreCase(StatusType.Ok)) return ResponseProcess.GetFailResponse(fail);
+            try
+            {
+                var allUsers = await _userRepository.GetAllUsers();
+                bool admin = IsAdmin(keyDataModel);
+                var adminIds = allUsers.Where(u => u.UserTypeID == UserTypeCode.Admin).Select(u => u.UserMasterID).ToHashSet();
+
+                IEnumerable<FintechApp.Entities.UserMaster> pool;
+                if (admin)
+                {
+                    pool = request.IncludeNetwork
+                        ? allUsers.Where(u => !adminIds.Contains(u.UserMasterID))
+                        // The admin's own book: users under an admin, or under nobody.
+                        : allUsers.Where(u => !adminIds.Contains(u.UserMasterID)
+                                              && (!u.ParentID.HasValue || u.ParentID.Value <= 0 || adminIds.Contains(u.ParentID.Value)));
+                }
+                else
+                {
+                    bool directOnly = !(await _outstanding.IsSelectedUsersOnly()) || await _outstanding.IsUserEnabled(keyDataModel.UserID);
+                    if (directOnly)
+                        pool = allUsers.Where(u => u.ParentID == keyDataModel.UserID);
+                    else
+                    {
+                        var downlineIds = FintechApp.Helpers.UserHierarchy.GetDownlineIds(allUsers, keyDataModel.UserID);
+                        pool = allUsers.Where(u => downlineIds.Contains(u.UserMasterID));
+                    }
+                }
+
+                if (request.IncludeUserID > 0 && request.IncludeUserID != keyDataModel.UserID)
+                {
+                    bool mayFund = admin || FintechApp.Helpers.UserHierarchy.GetDownlineIds(allUsers, keyDataModel.UserID).Contains(request.IncludeUserID);
+                    var extra = allUsers.FirstOrDefault(u => u.UserMasterID == request.IncludeUserID);
+                    if (mayFund && extra != null && !pool.Any(u => u.UserMasterID == extra.UserMasterID))
+                        pool = pool.Concat(new[] { extra });
+                }
+
+                var usersById = allUsers.ToDictionary(u => u.UserMasterID);
+                var result = pool
+                    .Where(u => u.IsActive && !u.IsDeleted && u.UserMasterID != keyDataModel.UserID)
+                    // Admin, support and the accountant run the system; they hold no wallet and
+                    // are never funded, so they never appear as a fund / credit target.
+                    .Where(u => u.UserTypeID != UserTypeCode.Admin && u.UserTypeID != UserTypeCode.SupportUser
+                                && u.UserTypeID != UserTypeCode.Accountant)
+                    .OrderBy(u => u.FirmName)
+                    .Select(u => new
+                    {
+                        UserID = u.UserMasterID,
+                        UserMasterID = u.UserMasterID,
+                        FirmName = u.FirmName,
+                        PersonName = u.PersonName,
+                        UserType = u.UserType?.UserType ?? string.Empty,
+                        MobileNumber = u.MobileNumber ?? string.Empty,
+                        ParentName = u.ParentID.HasValue && usersById.TryGetValue(u.ParentID.Value, out var p) && p != null ? PartyName.Of(p) : string.Empty,
+                    })
+                    .ToList();
+                if (result.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.NoRecordFound);
+                return ResponseProcess.GetSuccessResponse(JsonConvert.SerializeObject(result));
+            }
+            catch (Exception ex) { _logger.Write(ex); return ResponseProcess.GetErrorResponse(Messages.Common.Message.ExceptionOccured); }
+        }
+
         [HttpPost("SelectParentWithAdmin")] public async Task<APIResponse> SelectParentWithAdmin([FromForm] APIRequest apiRequest)
         {
             KeyDataModel? keyDataModel;
@@ -722,6 +817,11 @@ namespace FintechApp.Controllers
                 var result = new List<object>();
                 var seen = new HashSet<int>();
 
+                // A user on the cash-collection book deals with their DIRECT parent only — the
+                // one person they owe and who collects from them — so the list is just that parent.
+                bool directOnly = await _outstanding.IsSelectedUsersOnly()
+                                  && await _outstanding.IsUserEnabled(keyDataModel.UserID);
+
                 // Walk up the parent chain from the caller (cap the loop for safety).
                 var current = await _userRepository.GetUserById(keyDataModel.UserID);
                 int guard = 0;
@@ -730,14 +830,16 @@ namespace FintechApp.Controllers
                     var parent = await _userRepository.GetUserById(pid);
                     if (parent == null) break;
                     if (parent.IsActive && seen.Add(parent.UserMasterID))
-                        result.Add(new { ParentID = parent.UserMasterID, FirmName = parent.FirmName });
+                        result.Add(new { ParentID = parent.UserMasterID, FirmName = PartyName.Of(parent) });
+                    if (directOnly) break;
                     current = parent;
                 }
 
-                // Always include the admin(s).
-                foreach (var admin in await _userRepository.GetUsersByUserType(UserTypeCode.Admin))
-                    if (admin.IsActive && seen.Add(admin.UserMasterID))
-                        result.Add(new { ParentID = admin.UserMasterID, FirmName = admin.FirmName });
+                // Always include the admin(s) — unless the list is the direct parent alone.
+                if (!directOnly || result.Count == 0)
+                    foreach (var admin in await _userRepository.GetUsersByUserType(UserTypeCode.Admin))
+                        if (admin.IsActive && seen.Add(admin.UserMasterID))
+                            result.Add(new { ParentID = admin.UserMasterID, FirmName = admin.FirmName });
 
                 if (result.Count == 0) return ResponseProcess.GetFailResponse(Messages.Common.Message.NoRecordFound);
                 return ResponseProcess.GetSuccessResponse(_encryptDecrypt.Encrypt(JsonConvert.SerializeObject(result)));

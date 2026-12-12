@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import { Plus } from 'lucide-react';
 import { apiPost } from '@/lib/apiClient';
 import { fetchList } from '@/api/list.api';
@@ -31,7 +30,7 @@ interface Filters {
 }
 
 function defaultFilters(): Filters {
-  return { fromDate: apiDate(subDays(new Date(), 30)), toDate: apiDate(new Date()), providerId: '0', view: 'Month' };
+  return { fromDate: apiDate(new Date()), toDate: apiDate(new Date()), providerId: '0', view: 'Month' };
 }
 
 /** Provider-payment rows (TransactionReport/PurchaseReport) — provider stock we paid for. */

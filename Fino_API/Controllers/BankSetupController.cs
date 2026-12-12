@@ -36,6 +36,11 @@ namespace FintechApp.Controllers
             : base(configuration) => _config = config;
 
         /// <summary>Every bank we reconcile, plus the payment sub-modes not yet brought in.</summary>
+        /// <summary>Provider and user NAMES for the "what is this line" pickers. Read-only.</summary>
+        [HttpPost("Parties")]
+        public Task<APIResponse> Parties([FromForm] APIRequest apiRequest) =>
+            Handle(apiRequest, async _ => Ok(await _config.GetParties()));
+
         [HttpPost("Banks")]
         public Task<APIResponse> Banks([FromForm] APIRequest apiRequest) =>
             Handle(apiRequest, async _ => Ok(await _config.GetBanks()));

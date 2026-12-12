@@ -13,6 +13,8 @@ namespace FintechApp.Requests.Transaction
         public string Param1 { get; set; } = string.Empty;
         public string Param2 { get; set; } = string.Empty;
         public string Param3 { get; set; } = string.Empty;
+        // Optional circle code of the number (detected or picked on the recharge screen).
+        public string Circle { get; set; } = string.Empty;
         public string BBPS_CustomerName { get; set; } = string.Empty;
         public string Latitude { get; set; } = string.Empty;
         public string Longitude { get; set; } = string.Empty;

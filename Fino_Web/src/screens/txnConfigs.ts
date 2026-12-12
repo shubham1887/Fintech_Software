@@ -156,7 +156,7 @@ export const NEWLY_ADDED_USERS: TxnReportConfig = {
   endpoint: 'Users/SelectDatewise',
   filters: { user: true },
   columns: [
-    { key: 'UserID', label: '#', type: 'number' },
+    { key: 'UserID', label: '#', type: 'serial' },
     { key: 'DOC', label: 'Date', type: 'date' },
     { key: 'FirmName', label: 'Firm Name', type: 'bold' },
     { key: 'IsKYCApprovedStr', label: 'KYC', type: 'status' },
@@ -183,16 +183,16 @@ export const USER_ONBOARDED: TxnReportConfig = {
 export const OPERATOR_USER_REPORT: TxnReportConfig = {
   endpoint: 'TransactionWiseReport/SelectOperatorWisesUserWiseReport',
   filters: { user: true },
+  // One row per day, service, operator and user, for every service in the catalogue.
   columns: [
+    { key: '_serial', label: '#', type: 'serial' },
     { key: 'DOC', label: 'Date', type: 'date' },
-    { key: 'MobileSale', label: 'Mobile', type: 'money' },
-    { key: 'DTHSale', label: 'DTH', type: 'money' },
-    { key: 'PostPaid', label: 'Post Paid', type: 'money' },
-    { key: 'Electricity', label: 'Electricity', type: 'money' },
-    { key: 'MoneyTransfer', label: 'DMT', type: 'money' },
-    { key: 'ExpressMoneyTransfer', label: 'Express DMT', type: 'money' },
-    { key: 'AepsSale', label: 'AEPS', type: 'money' },
-    { key: 'PaymentGatewaySale', label: 'PG', type: 'money' },
+    { key: 'ServiceName', label: 'Service', type: 'bold' },
+    { key: 'OperatorName', label: 'Operator' },
+    { key: 'FirmName', label: 'User' },
+    { key: 'Role', label: 'Role' },
+    { key: 'Transactions', label: 'Txns', type: 'number' },
+    { key: 'TotalSale', label: 'Sale', type: 'money' },
   ],
 };
 
@@ -202,7 +202,7 @@ export const USER_SERVICE_SELL: TxnReportConfig = {
   // The report IS "yesterday versus today", so the two days are its subject rather than a filter.
   filters: { user: true, hideDates: true },
   columns: [
-    { key: 'UserID', label: '#', type: 'number' },
+    { key: 'UserID', label: '#', type: 'serial' },
     { key: 'FirmName', label: 'Firm Name', type: 'bold' },
     { key: 'Role', label: 'Role' },
     { key: 'YesterdayMobileSale', label: 'Y-Mobile', type: 'money' },
@@ -255,13 +255,13 @@ export const PROVIDER_DAYBOOK: TxnReportConfig = {
     { key: 'FailedAmount', label: 'F Amt', type: 'money' },
     { key: 'PendingHits', label: 'Pending', type: 'number' },
     { key: 'PendingAmount', label: 'P Amt', type: 'money' },
-    { key: 'AdminCommission', label: 'Admin Comm', type: 'signedMoney', roles: ADMIN },
+    { key: 'AdminCommission', label: 'Admin Comm', type: 'plusMinusMoney', roles: ADMIN },
     { key: 'ProviderCommission', label: 'API Comm', type: 'signedMoney', roles: ADMIN },
     { key: 'RetailerCommission', label: 'R. Comm', type: 'signedMoney' },
     { key: 'DistributerCommission', label: 'D. Comm', type: 'signedMoney', roles: ADMIN_DIST },
     { key: 'SuperDistributerCommission', label: 'S. Comm', type: 'signedMoney', roles: ADMIN },
     { key: 'Percentage', label: 'Per (%)' },
-    { key: 'Profit', label: 'Profit', type: 'signedMoney', roles: ADMIN },
+    { key: 'Profit', label: 'Profit', type: 'plusMinusMoney', roles: ADMIN },
   ],
 };
 
@@ -270,15 +270,15 @@ export const INCOME_REPORT: TxnReportConfig = {
   endpoint: 'TransactionReport/Income',
   filters: { service: true, user: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'ServiceName', label: 'Service', type: 'bold' },
     { key: 'SuccessAmt', label: 'Success Amt', type: 'money' },
     { key: 'SuccessCount', label: 'Success Count', type: 'number' },
     { key: 'RCommission', label: 'R Commission', type: 'signedMoney' },
     { key: 'DCommission', label: 'D Commission', type: 'signedMoney', roles: ADMIN_DIST },
     { key: 'SCommission', label: 'S Commission', type: 'signedMoney', roles: ADMIN },
-    { key: 'AdminCommission', label: 'Admin Commission', type: 'signedMoney', roles: ADMIN },
-    { key: 'NetProfit', label: 'Net Profit', type: 'signedMoney', roles: ACCOUNTING },
+    { key: 'AdminCommission', label: 'Admin Commission', type: 'plusMinusMoney', roles: ADMIN },
+    { key: 'NetProfit', label: 'Net Profit', type: 'plusMinusMoney', roles: ACCOUNTING },
   ],
 };
 
@@ -289,7 +289,7 @@ export const USERWISE_ACCOUNTING: TxnReportConfig = {
   // the book. With no wallet selected the API falls back to the first wallet in display order.
   filters: { user: true, wallet: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'FirmName', label: 'Name', type: 'bold' },
     { key: 'UserMobile', label: 'Mobile' },
     { key: 'Role', label: 'Role' },
@@ -347,7 +347,7 @@ export const DAYBOOK_REPORT: TxnReportConfig = {
   endpoint: 'DayBookReport/Select',
   filters: { service: true, operator: true, user: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'Operator', label: 'Operator', type: 'bold' },
     { key: 'ServiceName', label: 'Service' },
     { key: 'TotalCount', label: 'Total', type: 'number' },
@@ -381,7 +381,7 @@ export const DAYBOOK_REPORT: TxnReportConfig = {
     { key: 'SurchargeNet', label: 'Surcharge Net', type: 'money', roles: ACCOUNTING },
     { key: 'GSTOnSurcharge', label: 'GST (Out)', type: 'money', roles: ACCOUNTING },
     { key: 'TDSDeducted', label: 'TDS', type: 'money', roles: ACCOUNTING },
-    { key: 'NetProfit', label: 'Net Profit', type: 'signedMoney', roles: ACCOUNTING },
+    { key: 'NetProfit', label: 'Net Profit', type: 'plusMinusMoney', roles: ACCOUNTING },
   ],
 };
 
@@ -390,7 +390,7 @@ export const PROVIDER_SALE: TxnReportConfig = {
   endpoint: 'TransactionReport/ProviderSale',
   filters: { user: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'ProvderName', label: 'API', type: 'bold' },
     { key: 'Purchase', label: 'Purchase', type: 'money' },
     { key: 'Sale', label: 'Sale', type: 'money' },
@@ -399,10 +399,10 @@ export const PROVIDER_SALE: TxnReportConfig = {
     { key: 'DistributerCommission', label: 'D. Comm', type: 'signedMoney', roles: ADMIN_DIST },
     { key: 'SuperDistributerCommission', label: 'S. Comm', type: 'signedMoney', roles: ADMIN },
     { key: 'OpeningBalance', label: 'Op. Bal', type: 'money' },
-    { key: 'AdminCommission', label: 'Admin Comm', type: 'signedMoney', roles: ADMIN },
+    { key: 'AdminCommission', label: 'Admin Comm', type: 'plusMinusMoney', roles: ADMIN },
     { key: 'ClosingBalance', label: 'Cl. Bal', type: 'money' },
     { key: 'Difference', label: 'Diff', type: 'signedMoney' },
-    { key: 'Profit', label: 'Profit', type: 'signedMoney', roles: ADMIN },
+    { key: 'Profit', label: 'Profit', type: 'plusMinusMoney', roles: ADMIN },
   ],
 };
 
@@ -439,7 +439,7 @@ export const SALE_OPERATOR: TxnReportConfig = {
   endpoint: 'TransactionReport/OperatorSale',
   filters: { service: true, user: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'UserName', label: 'User' },
     { key: 'ServiceName', label: 'Service' },
     { key: 'OperatorName', label: 'Operator', type: 'bold' },
@@ -461,7 +461,7 @@ export const SALE_USERWISE: TxnReportConfig = {
   // reconciling — without the picker the balance columns were unattributable.
   filters: { user: true, wallet: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'FirmName', label: 'Name', type: 'bold' },
     { key: 'UserMobile', label: 'Mobile' },
     { key: 'Role', label: 'Role' },
@@ -487,7 +487,7 @@ export const TDS_REPORT: TxnReportConfig = {
   endpoint: 'Tax/SelectTDS',
   filters: { user: true, service: true },
   columns: [
-    { key: 'ID', label: '#', type: 'number' },
+    { key: 'ID', label: '#', type: 'serial' },
     { key: 'DOC', label: 'Date', type: 'date' },
     { key: 'FirmName', label: 'Firm Name', type: 'bold' },
     { key: 'ServiceName', label: 'Service' },
@@ -678,12 +678,14 @@ export const DMT_REPORT: TxnReportConfig = {
   columns: [
     { key: '_serial', label: '#', type: 'serial' },
     { key: 'DOC', label: 'Txn Date', type: 'date' },
-    { key: 'DMT_SenderName', label: 'Sender Name' },
-    { key: 'DMT_SenderNumber', label: 'Sender Mobile' },
+    // The retailer who made the transfer (FilterReport's Enrich fills these, as on BBPS), each
+    // person shown as name over mobile in one cell rather than two columns apiece.
+    { key: 'FirmName', label: 'Retailer', subKey: 'UserMobile' },
+    { key: 'ProviderName', label: 'Provider', roles: ADMIN },
+    { key: 'DMT_SenderName', label: 'Sender', subKey: 'DMT_SenderNumber' },
+    { key: 'DMT_BeneficiaryName', label: 'Beneficiary' },
     { key: 'ConsumerNumber', label: 'Account Number', type: 'bold' },
-    { key: 'DMT_Bank', label: 'Bank Name' },
-    { key: 'DMT_IFSC', label: 'IFSC' },
-    { key: 'DMT_BeneficiaryName', label: 'Beneficiary Name' },
+    { key: 'DMT_Bank', label: 'Bank / IFSC', subKey: 'DMT_IFSC' },
     // "Bene Name by Bank" dropped: the gateways this install uses never return a name-at-bank,
     // so the column was blank on every row and only pushed the figures off the screen.
     { key: 'DMT_PaymentType', label: 'Payment Mode' },
@@ -755,7 +757,6 @@ export const PAYOUT_REPORT: TxnReportConfig = {
     { key: '_serial', label: '#', type: 'serial' },
     { key: 'DOC', label: 'Date & Time', type: 'date' },
     { key: 'FirmName', label: 'Entity Name' },
-    { key: 'UserID', label: 'Entity ID', type: 'number' },
     { key: 'ConsumerNumber', label: 'A/C Number', type: 'bold' },
     // A payout is written by the same pipeline as a transfer (BankTransferService), so the
     // beneficiary's details live in the DMT_* columns it fills.
@@ -1146,8 +1147,8 @@ export const PROFIT_LOSS: TxnReportConfig = {
     { key: 'TotalGST', label: 'Total GST', type: 'money' },
     { key: 'ProviderCommission', label: 'Provider Comm / Charge', type: 'signedMoney' },
     { key: 'ProviderGST', label: 'Provider GST', type: 'money' },
-    { key: 'DiffCommission', label: 'Diff Comm / Charge', type: 'signedMoney' },
-    { key: 'DiffGST', label: 'Diff GST', type: 'signedMoney' },
-    { key: 'NetProfit', label: 'Net Profit', type: 'signedMoney' },
+    { key: 'DiffCommission', label: 'Diff Comm / Charge', type: 'plusMinusMoney' },
+    { key: 'DiffGST', label: 'Diff GST', type: 'plusMinusMoney' },
+    { key: 'NetProfit', label: 'Net Profit', type: 'plusMinusMoney' },
   ],
 };

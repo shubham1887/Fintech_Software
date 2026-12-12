@@ -4,7 +4,20 @@
   "logoUrl": "",
   "theme": "azure",
   "loginHeadline": "The control room for your fintech network.",
-  "loginSubtext": "Recharges, money transfer, AEPS, wallets and settlements — one secure console for every role in your distribution chain.",
+  "loginSubtext": "Recharges, AEPS, bill payments, wallets and settlements — one secure console for every role in your distribution chain.",
+
+  "legal": {
+    "businessType": "fintech",
+    "companyName": "",
+    "website": "",
+    "address": "",
+    "supportEmail": "",
+    "supportPhone": "",
+    "grievanceOfficer": "",
+    "grievanceEmail": "",
+    "jurisdictionCity": "",
+    "lastUpdated": "3 December 2026"
+  },
 
   "apiUrl": "",
   "encKey": "",

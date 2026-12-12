@@ -1,4 +1,6 @@
+using FintechApp.Data;
 using FintechApp.Helpers;
+using Microsoft.EntityFrameworkCore;
 using FintechApp.Interfaces.Repositories;
 using FintechApp.Interfaces.Services;
 using FintechApp.Requests.QuickService;
@@ -19,6 +21,7 @@ namespace FintechApp.Services
     {
         private readonly IUserQuickServiceRepository _quickRepo;
         private readonly IServiceService _serviceService;
+        private readonly ApplicationDbContext _db;
         private readonly Logger _logger;
 
         /// <summary>
@@ -27,8 +30,9 @@ namespace FintechApp.Services
         /// </summary>
         private const int MaxShortcuts = 8;
 
-        public UserQuickServiceService(IUserQuickServiceRepository quickRepo, IServiceService serviceService)
+        public UserQuickServiceService(IUserQuickServiceRepository quickRepo, IServiceService serviceService, ApplicationDbContext db)
         {
+            _db = db;
             _quickRepo = quickRepo;
             _serviceService = serviceService;
             _logger = new Logger();
@@ -58,9 +62,8 @@ namespace FintechApp.Services
             try
             {
                 var pinned = await _quickRepo.GetByUserID(userId);
-                if (pinned.Count == 0) return (StatusType.Ok, result);
-
                 var allowed = await AllowedServices(userId, userTypeId);
+                if (pinned.Count == 0) return (StatusType.Ok, await MostUsed(userId, allowed));
 
                 foreach (var pin in pinned.OrderBy(p => p.UISequence))
                 {
@@ -112,6 +115,41 @@ namespace FintechApp.Services
                 _logger.Write(ex);
                 return Messages.Common.Message.ExceptionOccured;
             }
+        }
+
+        /// <summary>
+        /// Nothing pinned yet: the services this user actually opens most, from their own successful
+        /// transactions of the last 60 days, so the row is useful from day one instead of an empty
+        /// invitation. Only services they may still open are offered; a new user with no history
+        /// gets an empty list and the "pin your shortcuts" invitation as before.
+        /// </summary>
+        private async Task<List<QuickServiceViewModel>> MostUsed(
+            int userId, Dictionary<int, (string Category, Responses.Service.CatalogServiceItem Service)> allowed)
+        {
+            DateTime since = DateTime.Now.AddDays(-60);
+            var counts = await _db.TransactionMasters.AsNoTracking()
+                .Where(t => t.UserID == userId && t.DateTime >= since && t.Status == StatusType.Success)
+                .GroupBy(t => t.ServiceID)
+                .Select(g => new { ServiceID = g.Key, Count = g.Count() })
+                .OrderByDescending(x => x.Count)
+                .Take(MaxShortcuts * 2)
+                .ToListAsync();
+
+            int seq = 0;
+            return counts
+                .Where(x => allowed.ContainsKey(x.ServiceID))
+                .Take(MaxShortcuts)
+                .Select(x =>
+                {
+                    var (category, service) = allowed[x.ServiceID];
+                    return new QuickServiceViewModel
+                    {
+                        ServiceID = service.ServiceID, Name = service.Name, ServiceCategory = category,
+                        ServiceImagePath = service.ServiceImagePath, UISequence = ++seq,
+                        IsLocked = service.IsLocked, LockReason = service.LockReason, IsAuto = true,
+                    };
+                })
+                .ToList();
         }
 
         /// <summary>

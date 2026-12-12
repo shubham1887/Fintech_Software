@@ -127,6 +127,8 @@ namespace FintechApp.Services
                 Latitude = latitude,
                 Longitude = longitude,
                 SimCardDetails = x.SimCardDetails,
+                UserAgent = x.UserAgent ?? string.Empty,
+                DeviceID = x.DeviceID ?? string.Empty,
                 DateTime = x.DateTime,
                 UpdatedateTime = x.UpdatedateTime
             };

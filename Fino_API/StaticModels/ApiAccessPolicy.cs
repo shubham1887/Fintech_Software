@@ -28,6 +28,10 @@ namespace FintechApp.StaticModels
         // superseded tax rule changes what every later transaction is stamped with. When an
         // auditor asks who did it, the answer should be a very short list.
         public static readonly int[] TaxDocumentWrite = { UserTypeCode.Admin };
+        // The operator's own WhatsApp number (WhatsAppController). Admin alone - not Support - on
+        // the owner's instruction of 2 Dec 2026: these are the business's private chats.
+        public static readonly int[] AdminOnly = { UserTypeCode.Admin };
+        private static readonly HashSet<string> AdminOnlyControllers = new(StringComparer.OrdinalIgnoreCase) { "whatsapp" };
         // Every authenticated, non-deactivated identity (shared infra / reference reads).
         public static readonly int[] AllAuth =
         {
@@ -99,6 +103,7 @@ namespace FintechApp.StaticModels
         private static readonly HashSet<string> SelfServiceWrite = new(StringComparer.OrdinalIgnoreCase)
         {
             "transactionprocessing","aeps","microatm","hitachiyesbankaeps","yesbankdmt",
+            "ekodmt","ekoaeps","ekoupicash",
             "dmtsender","dmtbeneficiary","sender","beneficiary","senderbeneficiary","senderotp",
             "beneficiaryotp","puredmttransferbenedetail","upisender","upibeneficiary",
             "payoutbeneficiary","payoutbeneficiaryotp","wallettowallettransfer","paymentgatewaytransaction",
@@ -167,6 +172,9 @@ namespace FintechApp.StaticModels
                 "servicesubscriptioncreateplanmaster", "servicesubscriptionplandetails");
 
             // Self-service transactions + own data (writes allowed via SelfServiceWrite).
+            // Eko: the DMT pre-transfer steps, AePS and UPI cash withdrawal write (self-service);
+            // EkoLookup is catalogue reads only. EkoAdmin is deliberately absent → Admin/Support.
+            Set(Txn, "ekodmt", "ekoaeps", "ekoupicash", "ekolookup");
             Set(Txn, "transactionprocessing", "aeps", "microatm", "hitachiyesbankaeps", "yesbankdmt",
                 "dmtsender", "dmtbeneficiary", "sender", "beneficiary", "senderbeneficiary", "senderotp",
                 "beneficiaryotp", "puredmttransferbenedetail", "upisender", "upibeneficiary",
@@ -278,6 +286,11 @@ namespace FintechApp.StaticModels
             // withheld from real people, so both are pinned to Admin below.
             Set(Accounting, "commissiontax");
 
+            // What a provider that pays us commission deducts as TDS, and the GST invoice we owe
+            // it. Reading and previewing are the desk's job; Save, Delete and Generate are pinned
+            // to Admin below (Generate allocates invoice numbers that go into GSTR-1).
+            Set(Accounting, "providertax");
+
             // The per-band GST preview. It writes nothing — it works a hypothetical amount through
             // the rate cards and says which layer decided — and the desk needs it to answer "why is
             // this charge 5.90 and where is the 0.90?" without being able to edit a band.
@@ -295,6 +308,13 @@ namespace FintechApp.StaticModels
             // Bank reconciliation setup. Reading it is the desk's; the writes below are pinned to
             // Admin, because a format or a category rule decides how every later statement is read.
             Set(Accounting, "banksetup");
+
+            // Invoice numbering (the GST document series). The desk shapes a series before it is
+            // used - prefix, digits, start, next year - and the controller refuses to rename one that
+            // has already issued a number, so nothing here can break a filed sequence.
+            Set(Accounting, "documentseries");
+            // The two invoice-print settings (layout + custom HTML), and nothing else of SettingMaster.
+            Set(Accounting, "invoicetemplate");
 
             // Distributor-tier: fund transfer + downline onboarding/management.
             Set(Dist, "onboardinguser", "onboardinguserdocument");
@@ -367,6 +387,9 @@ namespace FintechApp.StaticModels
             // [JwtAuthorization(Admin)]; this is the same decision in the place that is audited.)
             ["cashcollection.setlimit"] = TaxDocumentWrite,
             ["cashcollection.clearlimit"] = TaxDocumentWrite,
+            // Who has the cash-collection facility at all — the same kind of decision as the
+            // limit, so the same owner (the endpoint also carries [JwtAuthorization(Admin)]).
+            ["cashcollection.setaccess"] = TaxDocumentWrite,
             // Recording and undoing a collection are self-service writes for the tier that is
             // owed the money - the service then requires the caller to BE the direct upline (or
             // admin) and to confirm with their MPIN. Stated explicitly because "Reverse" is not
@@ -421,6 +444,7 @@ namespace FintechApp.StaticModels
             ["users.selectforddlwithusertype"] = Dist,
             ["users.selectuserfordropdown"] = Txn,
             ["users.selectdownlinfordropdown"] = Dist,
+            ["users.selectfundtargets"] = Dist,
             ["users.selectdownlinefordropdown"] = Dist,
             ["users.selectparentwithadmin"] = Txn,
             ["users.fetchdetailsforpincode"] = Txn,
@@ -547,6 +571,11 @@ namespace FintechApp.StaticModels
             // default, so every other role's sign-out failed server-side and its refresh tokens
             // stayed valid — the client cleared local storage and called it done.
             ["auth.logout"] = AllAuth,
+            // Every signed-in client reports where it is (Android app and browser alike). The user
+            // is the token's — the body names no one — so this cannot be used to place someone
+            // else. Reading the positions (UserLocation/Latest, /History) stays unlisted, i.e.
+            // Admin / Support only.
+            ["userlocation.report"] = AllAuth,
 
             // API-user self-service: own API token + IP security (OTP-gated in the service).
             ["users.selectapitoken"] = ApiSelf,
@@ -612,10 +641,10 @@ namespace FintechApp.StaticModels
             // Operational (Admin + Support): recording a supplier bill, committing a match,
             // (re)building the register, marking a supplier paid. None allocates a number of ours
             // or changes declared tax on its own; each is idempotent or re-runnable.
-            ["purchase.capture"] = Admin,
-            ["purchaserecon.commit"] = Admin,
-            ["itc.build"] = Admin,
-            ["itc.markpaid"] = Admin,
+            ["purchase.capture"] = Accounting,
+            ["purchaserecon.commit"] = Accounting,
+            ["itc.build"] = Accounting,
+            ["itc.markpaid"] = Accounting,
             // Changing declared INPUT tax - the mirror of issuing a document. Admin alone, the same
             // line drawn for the sale side: taking a credit and giving one back both move the
             // return, and when an auditor asks who did it the answer should be a very short list.
@@ -642,9 +671,9 @@ namespace FintechApp.StaticModels
             // Committing a match marks a ledger line reconciled for every FUTURE statement too, so
             // a wrong one hides a real difference months later. Operational (Admin + Support) —
             // it allocates no number and can be undone by Unmatch, which is held to the same bar.
-            ["bankrecon.commit"] = Admin,
-            ["bankrecon.match"] = Admin,
-            ["bankrecon.unmatch"] = Admin,
+            ["bankrecon.commit"] = Accounting,
+            ["bankrecon.match"] = Accounting,
+            ["bankrecon.unmatch"] = Accounting,
 
             // ── The party's place of supply ─────────────────────────────────────────────
             // It decides CGST+SGST against IGST on every document stamped afterwards, so writing
@@ -659,6 +688,10 @@ namespace FintechApp.StaticModels
             // provider was being taxed under. Both carry document weight.
             ["commissiontax.save"] = TaxDocumentWrite,
             ["commissiontax.delete"] = TaxDocumentWrite,
+            ["providertax.save"] = TaxDocumentWrite,
+            ["providertax.delete"] = TaxDocumentWrite,
+            ["providertax.generateinvoices"] = TaxDocumentWrite,
+            ["providertax.restamp"] = TaxDocumentWrite,
 
             // ── TDS ─────────────────────────────────────────────────────────────────────
             // Writing a rule changes what every later commission loses, and the desk is meant to
@@ -674,12 +707,12 @@ namespace FintechApp.StaticModels
             // ── Bank reconciliation setup ───────────────────────────────────────────────
             // A statement format and a category rule decide how money is READ on every statement
             // imported afterwards, so changing them is the operator's own act, not the desk's.
-            ["banksetup.syncbanks"] = Admin,
-            ["banksetup.saveformat"] = Admin,
-            ["banksetup.deleteformat"] = Admin,
-            ["banksetup.saverule"] = Admin,
-            ["banksetup.deleterule"] = Admin,
-            ["banksetup.reclassify"] = Admin,
+            ["banksetup.syncbanks"] = Accounting,
+            ["banksetup.saveformat"] = Accounting,
+            ["banksetup.deleteformat"] = Accounting,
+            ["banksetup.saverule"] = Accounting,
+            ["banksetup.deleterule"] = Accounting,
+            ["banksetup.reclassify"] = Accounting,
             // Deciding what ONE line is, on the register, is the desk's own work.
             ["banksetup.setlinecategory"] = Accounting,
         };
@@ -688,13 +721,24 @@ namespace FintechApp.StaticModels
         public static int[] Resolve(string controller, string action)
         {
             var c = Normalize(controller);
+            if (AdminOnlyControllers.Contains(c)) return AdminOnly;
             if (ActionRoles.TryGetValue($"{c}.{action.ToLowerInvariant()}", out var ar)) return ar;
 
             if (!ControllerRoles.TryGetValue(c, out var roles)) return Admin; // deny-by-default
+            // The accounting desk edits and updates the screens it is given (invoice settings, bank
+            // accounts / statements / reconciliation and its setup, supplier bills). Acts that
+            // allocate a number, change declared tax or move money are pinned above and win.
+            if (WriteVerb.IsMatch(action) && AccountingDeskWrite.Contains(c)) return Accounting;
             // Reference masters: lower roles read only; writes are Admin-only.
             if (WriteVerb.IsMatch(action) && !SelfServiceWrite.Contains(c)) return Admin;
             return roles;
         }
+
+        private static readonly HashSet<string> AccountingDeskWrite = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "invoicesetting", "bankaccount", "bankstatement", "bankrecon", "banksetup",
+            "purchase", "purchaserecon", "tdssetting", "documentseries", "invoicetemplate",
+        };
 
         public static string Normalize(string controller) =>
             controller.Replace("Controller", string.Empty).ToLowerInvariant();

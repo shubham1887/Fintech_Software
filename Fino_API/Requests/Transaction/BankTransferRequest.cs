@@ -27,5 +27,11 @@ namespace FintechApp.Requests.Transaction
         public string APIUserRequestID { get; set; } = string.Empty;
         public string Latitude { get; set; } = string.Empty;
         public string Longitude { get; set; } = string.Empty;
+
+        // Eko pure DMT: the recipient id Eko issued (EkoDmt/AddRecipient), and the transfer OTP Eko
+        // sent the sender (EkoDmt/SendTransferOtp) with its otp_ref_id. Ignored by the other rails.
+        public string ProviderRecipientID { get; set; } = string.Empty;
+        public string ProviderOtp { get; set; } = string.Empty;
+        public string ProviderOtpRefID { get; set; } = string.Empty;
     }
 }

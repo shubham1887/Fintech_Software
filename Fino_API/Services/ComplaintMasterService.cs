@@ -238,7 +238,8 @@ namespace FintechApp.Services
                 // [Token] exactly as the recharge URLs on the same rails already do - the admin
                 // pastes the vendor's documented URL and nothing has to be retyped per client.
                 var provider = await _providerRepo.GetByID(request.ProviderID);
-                string url = FillComplaintPlaceholders(ep.ProviderURL, request, provider);
+                string template = await FillReplyPlaceholders(ep.ProviderURL, request.TransactionMasterID);
+                string url = FillComplaintPlaceholders(template, request, provider);
 
                 var client = _httpClientFactory.CreateClient();
                 client.Timeout = TimeSpan.FromSeconds(15);
@@ -344,7 +345,7 @@ namespace FintechApp.Services
             {
                 var parsed = JsonConvert.DeserializeObject<Dictionary<string, object>>(reply);
                 if (parsed != null)
-                    foreach (var key in new[] { "ComplaintID", "ComplaintId", "complaintID", "complaintid", "Complaint_ID" })
+                    foreach (var key in new[] { "ComplaintID", "ComplaintId", "complaintID", "complaintid", "Complaint_ID", "complainid", "ComplainID" })
                         if (parsed.TryGetValue(key, out var v) && v != null)
                         {
                             string s = v.ToString() ?? string.Empty;
@@ -355,6 +356,35 @@ namespace FintechApp.Services
 
             var m = Regex.Match(reply, "complaint[_ ]?id\\W{1,4}([A-Za-z0-9-]{1,100})", RegexOptions.IgnoreCase);
             return m.Success ? m.Groups[1].Value : string.Empty;
+        }
+
+        private static readonly Regex ReplyToken = new(@"\[REPLY:([A-Za-z0-9_]+)\]", RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// [REPLY:key] = that field of the provider reply stored on the transaction. Some vendors
+        /// book a complaint against THEIR id, which only their reply carries - Recharge Exchange
+        /// wants "referenceid" while the transaction's reference number holds the operator id.
+        /// A missing transaction, reply or key leaves the value empty; never throws.
+        /// </summary>
+        private async Task<string> FillReplyPlaceholders(string template, int transactionMasterID)
+        {
+            if (string.IsNullOrEmpty(template) || !ReplyToken.IsMatch(template)) return template;
+
+            Dictionary<string, object?>? reply = null;
+            try
+            {
+                var txn = transactionMasterID > 0 ? await _txnRepo.GetByID(transactionMasterID) : null;
+                if (!string.IsNullOrWhiteSpace(txn?.Response))
+                    reply = JsonConvert.DeserializeObject<Dictionary<string, object?>>(txn.Response);
+            }
+            catch (Exception ex) { _logger.Write(ex); }
+
+            return ReplyToken.Replace(template, m =>
+            {
+                var hit = reply?.FirstOrDefault(kv => kv.Key.Equals(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase));
+                string value = hit?.Value?.ToString()?.Trim() ?? string.Empty;
+                return Uri.EscapeDataString(value);
+            });
         }
 
         private static bool IsComplaintKind(string? urlType)

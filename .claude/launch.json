@@ -28,6 +28,42 @@
       ],
       "port": 3100,
       "autoPort": false
+    },
+    {
+      "name": "fino-web-bankrecon",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "Fino_Web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "3210",
+        "--strictPort",
+        "--mode",
+        "bankrecon"
+      ],
+      "port": 3210,
+      "autoPort": false
+    },
+    {
+      "name": "fino-web-uitest",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "Fino_Web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "3220",
+        "--strictPort",
+        "--mode",
+        "uitest"
+      ],
+      "port": 3220,
+      "autoPort": false
     }
   ]
 }

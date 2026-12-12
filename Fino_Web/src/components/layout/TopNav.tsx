@@ -7,6 +7,7 @@ import { getMenu, type MenuNode } from '@/api/menu.api';
 import { cn } from '@/lib/cn';
 import { pickIcon } from './iconMap';
 import { resolveHref, isActiveHref } from './resolveRoute';
+import { WhatsAppMenuBadge } from '@/features/whatsapp/WhatsAppLauncher';
 
 /**
  * Horizontal top navigation (LayoutOrientation = 'horizontal'). Renders the same role-menu as
@@ -17,8 +18,9 @@ import { resolveHref, isActiveHref } from './resolveRoute';
  *
  * **Every group always shows its name.** Labels are never dropped and never truncated: an admin
  * menu is twelve groups of one or two words, and a bar of bare icons asks the operator to learn
- * twelve pictograms to find "Report". When the names do not fit, the row scrolls sideways
- * instead — the name is the thing worth keeping, the scroll is the thing worth spending.
+ * twelve pictograms to find "Report". When the names do not fit, the bar first tightens its
+ * spacing and then wraps onto a second row — it never scrolls, because a group scrolled out of
+ * sight is a group the operator does not know exists (see Density below).
  *
  * This replaced a measured three-tier degradation (icon + label → icon only → scroll). The
  * middle tier is gone: on a 12-group menu it was the tier that almost always won, so the bar
@@ -31,93 +33,83 @@ import { resolveHref, isActiveHref } from './resolveRoute';
  * first place. Icons still appear on every item inside the dropdown panels, where the width is
  * not contested.
  *
- * Because the row can scroll, it fades at whichever edge has more beyond it: a menu that
- * silently cuts off at the window edge reads as a menu that is missing items.
- *
  * The vertical sidebar (Sidebar.tsx) is a separate component and already names everything —
  * nothing here affects it.
  *
  * The dropdown panels render in a portal at measured coordinates so nothing clips them (a panel
  * absolutely-positioned inside the header would be cut off at its edges).
  */
+/**
+ * How tightly the bar is packed. The menu is per role and per install (an admin may hide or add
+ * groups), so its width is never known in advance — the bar measures itself and takes the first
+ * density at which every name fits. The last tier wraps onto a second row, so there is NEVER a
+ * horizontal scroll and never a hidden group, however long the menu grows.
+ */
+type Density = 0 | 1 | 2 | 3;
+const MAX_DENSITY: Density = 3;
+
+const DENSITY_CLS: Record<Density, string> = {
+  0: 'gap-1.5 px-2.5 py-2 text-[13px]',
+  1: 'gap-1 px-1.5 py-2 text-[12.5px]',
+  2: 'gap-0.5 px-1 py-1.5 text-xs',
+  3: 'gap-0.5 px-1.5 py-1 text-xs', // wrapped: two rows, so the width is no longer contested
+};
+
 export function TopNav() {
   const { data: menu = [] } = useQuery({ queryKey: ['menu'], queryFn: getMenu, staleTime: 5 * 60_000 });
 
-  const navRef = useRef<HTMLDivElement | null>(null);
-  // Which edges still have groups beyond them, so the fades only appear when they mean something.
-  const [overflow, setOverflow] = useState({ start: false, end: false });
+  const navRef = useRef<HTMLElement | null>(null);
+  const [density, setDensity] = useState<Density>(0);
+  // Bumped on resize: re-fit from the roomiest density, since a wider window may fit it again.
+  const [fitPass, setFitPass] = useState(0);
 
+  // Runs before paint, so the step-down through densities is never seen as a flicker.
   useLayoutEffect(() => {
-    const nav = navRef.current;
-    if (!nav || menu.length === 0) return;
+    const el = navRef.current;
+    if (!el || menu.length === 0 || density >= MAX_DENSITY) return;
+    // 1px of slack: fractional zoom makes scrollWidth and clientWidth disagree by a sub-pixel.
+    if (el.scrollWidth > el.clientWidth + 1) setDensity((d) => Math.min(d + 1, MAX_DENSITY) as Density);
+  }, [menu, density, fitPass]);
 
-    const measure = () => {
-      const el = navRef.current;
-      if (!el) return;
-      // 1px of slack: scrollWidth and clientWidth differ by a sub-pixel on fractional zoom even
-      // when nothing is actually clipped, which would otherwise leave a fade permanently on.
-      const maxScroll = el.scrollWidth - el.clientWidth;
-      const left = el.scrollLeft;
-      setOverflow({ start: left > 1, end: left < maxScroll - 1 });
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    let lastWidth = el.parentElement?.clientWidth ?? 0;
+    const refit = () => {
+      const w = el.parentElement?.clientWidth ?? 0;
+      if (w === lastWidth) return; // our own wrap changes height, not width — ignore it
+      lastWidth = w;
+      setDensity(0);
+      setFitPass((n) => n + 1);
     };
-
-    measure();
-
-    // resize covers the window; the observer covers the bar changing width on its own (a longer
-    // user name pushing the header controls wider); scroll covers the user moving the row.
-    window.addEventListener('resize', measure);
-    nav.addEventListener('scroll', measure, { passive: true });
-    const observer = new ResizeObserver(measure);
-    observer.observe(nav);
-    // Fonts land after first paint and change the row's width under us.
-    document.fonts?.ready.then(measure).catch(() => {});
-
-    return () => {
-      window.removeEventListener('resize', measure);
-      nav.removeEventListener('scroll', measure);
-      observer.disconnect();
-    };
-  }, [menu]);
+    const observer = new ResizeObserver(refit);
+    if (el.parentElement) observer.observe(el.parentElement);
+    // Fonts land after first paint and change every label's width.
+    document.fonts?.ready.then(() => { setDensity(0); setFitPass((n) => n + 1); }).catch(() => {});
+    return () => observer.disconnect();
+  }, [menu.length]);
 
   if (menu.length === 0) return <div className="min-w-0 flex-1" />;
 
-  return (
-    <div className="relative hidden min-w-0 flex-1 lg:block">
-      <div
-        ref={navRef}
-        // The row keeps every group reachable by scrolling rather than by hiding anything. The
-        // scrollbar itself is hidden because a bar across the middle of the header looks broken;
-        // the edge fades below are what tell the user there is more.
-        className="flex items-center gap-0.5 overflow-x-auto"
-        style={{ scrollbarWidth: 'none' }}
-      >
-        <nav className="flex items-center gap-0.5">
-          {menu.map((node, i) => (
-            <TopNavItem key={`${node.name}-${i}`} node={node} />
-          ))}
-        </nav>
-      </div>
+  const wrap = density === MAX_DENSITY;
 
-      {/* Edge fades: shown only on the side that actually has groups beyond it. pointer-events
-          none so they never swallow a click on the group underneath. The colour is the header's
-          own background, so this works whatever brand colour the client's logo produced. */}
-      {overflow.start && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-[var(--ui-appbar)] to-transparent"
-        />
-      )}
-      {overflow.end && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[var(--ui-appbar)] to-transparent"
-        />
-      )}
+  return (
+    <div className="hidden min-w-0 flex-1 lg:block">
+      <nav
+        ref={navRef}
+        // overflow-hidden is only there so an over-wide row reports itself through scrollWidth;
+        // the fit above guarantees nothing is ever actually cut off.
+        className={cn('flex items-center gap-0.5', wrap ? 'flex-wrap gap-y-0.5 py-1' : 'overflow-hidden')}
+      >
+        {menu.map((node, i) => (
+          <TopNavItem key={`${node.name}-${i}`} node={node} density={density} />
+        ))}
+      </nav>
     </div>
   );
 }
 
-function TopNavItem({ node }: { node: MenuNode }) {
+function TopNavItem({ node, density }: { node: MenuNode; density: Density }) {
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState<{ left: number; top: number } | null>(null);
   const triggerRef = useRef<HTMLDivElement | null>(null);
@@ -161,7 +153,8 @@ function TopNavItem({ node }: { node: MenuNode }) {
   // would compress into "Repo…" the moment the row got tight, which is the one thing a label is
   // there to prevent — the row scrolls instead.
   const triggerCls = cn(
-    'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors',
+    'flex shrink-0 items-center whitespace-nowrap rounded-lg font-medium transition-colors',
+    DENSITY_CLS[density],
     'text-[var(--ui-fore)]/80 hover:bg-white/10 hover:text-[var(--ui-fore)]',
   );
 
@@ -252,6 +245,7 @@ function ChildLink({ node, depth, onNavigate }: { node: MenuNode; depth: number;
     >
       <Icon className="size-4 shrink-0 text-slate-400" />
       <span className="truncate">{node.name}</span>
+      {href === '/s/WhatsApp' && <WhatsAppMenuBadge />}
     </NavLink>
   );
 }

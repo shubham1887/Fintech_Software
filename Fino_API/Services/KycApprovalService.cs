@@ -464,7 +464,7 @@ namespace FintechApp.Services
             if (!user.ParentID.HasValue) return string.Empty;
             var parent = all.FirstOrDefault(u => u.UserMasterID == user.ParentID.Value);
             if (parent == null) return string.Empty;
-            return string.IsNullOrWhiteSpace(parent.FirmName) ? parent.PersonName ?? string.Empty : parent.FirmName;
+            return PartyName.Of(parent);
         }
 
         private static string NameOf(List<UserMaster> all, int userID)

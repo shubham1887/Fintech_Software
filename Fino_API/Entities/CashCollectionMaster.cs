@@ -34,5 +34,14 @@ namespace FintechApp.Entities
         /// (including setting it to zero) makes it explicit.
         /// </summary>
         public bool HasExplicitLimit { get; set; }
+
+        /// <summary>
+        /// The admin has given this user the cash-collection facility: they may take funds on
+        /// credit from their direct upline, and (for a distributor tier) extend it to their own
+        /// direct downline. Consulted only while the Key Setting
+        /// <c>CashCollectionSelectedUsersOnly</c> is on; with it off every user has the facility,
+        /// which is how the product behaved before the per-user switch existed.
+        /// </summary>
+        public bool IsCashCollectionEnabled { get; set; }
     }
 }

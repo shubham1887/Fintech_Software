@@ -62,6 +62,7 @@ var expected = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
     ["taxinvoice.select"] = Accounting,
     ["taxinvoice.getbyid"] = Accounting,
     ["taxinvoice.generatetopups"] = DocWrite,
+    ["taxinvoice.cancel"] = DocWrite,
     ["taxinvoice.generatecommission"] = DocWrite,
     // A whole month in one act — the same irreversible thing the two above do, so the same
     // answer. It allocates invoice numbers that go into GSTR-1 and can only be credit-noted.
@@ -87,30 +88,30 @@ var expected = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
     // Reads for the desk; operational writes to the house; the two acts that change declared
     // input tax (claim, reverse) to Admin alone — the purchase-side mirror of issuing a document.
     ["purchase.select"] = Accounting,
-    ["purchase.capture"] = House,
-    ["purchase.importeinvoice"] = House,
+    ["purchase.capture"] = Accounting,
+    ["purchase.importeinvoice"] = Accounting,
     // The Purchase Invoice screen: reads for the desk; correcting, removing and the item list
     // are operational writes to the house. A bill whose credit was claimed is refused by the
     // service itself, whoever asks.
     ["purchase.lookups"] = Accounting,
     ["purchase.getbyid"] = Accounting,
-    ["purchase.update"] = House,
-    ["purchase.delete"] = House,
-    ["purchase.saveitem"] = House,
-    ["purchase.deleteitem"] = House,
+    ["purchase.update"] = Accounting,
+    ["purchase.delete"] = Accounting,
+    ["purchase.saveitem"] = Accounting,
+    ["purchase.deleteitem"] = Accounting,
 
     ["gstr2b.select"] = Accounting,
     ["gstr2b.lines"] = Accounting,
     ["gstr2b.import"] = House,
 
     ["purchaserecon.preview"] = Accounting,
-    ["purchaserecon.commit"] = House,
+    ["purchaserecon.commit"] = Accounting,
 
     ["itc.register"] = Accounting,
     ["itc.rule37alerts"] = Accounting,
     ["itc.section164alerts"] = Accounting,
-    ["itc.build"] = House,
-    ["itc.markpaid"] = House,
+    ["itc.build"] = Accounting,
+    ["itc.markpaid"] = Accounting,
     ["itc.claim"] = DocWrite,
     ["itc.reverse"] = DocWrite,
 
@@ -136,19 +137,19 @@ var expected = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
 
     // ── Phase 5: bank statements and the bank reconciliation ────────────────────────────
     ["bankaccount.select"] = Accounting,
-    ["bankaccount.save"] = House,        // WriteVerb matches "Save"
+    ["bankaccount.save"] = Accounting,        // WriteVerb matches "Save"
 
     ["bankstatement.select"] = Accounting,
     ["bankstatement.lines"] = Accounting,
-    ["bankstatement.import"] = House,    // WriteVerb matches "Import"
+    ["bankstatement.import"] = Accounting,    // WriteVerb matches "Import"
 
     // Preview changes nothing and is the job the accountant role exists for.
     ["bankrecon.preview"] = Accounting,
     // These three write the pairing, which marks a ledger line reconciled for every LATER
     // statement too — a wrong one hides a real difference months afterwards.
-    ["bankrecon.commit"] = House,
-    ["bankrecon.match"] = House,
-    ["bankrecon.unmatch"] = House,
+    ["bankrecon.commit"] = Accounting,
+    ["bankrecon.match"] = Accounting,
+    ["bankrecon.unmatch"] = Accounting,
 
     // ── Phase 6: the returns ────────────────────────────────────────────────────────────
     // Building and exporting change nothing and ARE the accounting desk's job.
@@ -212,12 +213,18 @@ var expected = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase)
     ["banksetup.rules"] = Accounting,
     ["banksetup.duplicatefunds"] = Accounting,
     ["banksetup.setlinecategory"] = Accounting,
-    ["banksetup.syncbanks"] = House,
-    ["banksetup.saveformat"] = House,
-    ["banksetup.deleteformat"] = House,
-    ["banksetup.saverule"] = House,
-    ["banksetup.deleterule"] = House,
-    ["banksetup.reclassify"] = House,
+    ["banksetup.parties"] = Accounting,
+    ["documentseries.select"] = Accounting,
+    ["documentseries.save"] = Accounting,
+    ["documentseries.opennextyear"] = Accounting,
+    ["invoicetemplate.select"] = Accounting,
+    ["invoicetemplate.save"] = Accounting,     // names-only party list for the resolve panel
+    ["banksetup.syncbanks"] = Accounting,
+    ["banksetup.saveformat"] = Accounting,
+    ["banksetup.deleteformat"] = Accounting,
+    ["banksetup.saverule"] = Accounting,
+    ["banksetup.deleterule"] = Accounting,
+    ["banksetup.reclassify"] = Accounting,
 };
 
 string[] taxControllers =
@@ -244,6 +251,8 @@ string[] taxControllers =
     "GstCollectionController",
     // Bank reconciliation setup: banks from modes, statement formats, line categories
     "BankSetupController",
+    // Invoice numbering: the GST document series
+    "DocumentSeriesController", "InvoiceTemplateController",
 ];
 
 Console.WriteLine("verify-policy — GST endpoint access\n");

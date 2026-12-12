@@ -154,7 +154,7 @@ function RoleCommBlock({
   onChange: (next: RoleComm) => void;
 }) {
   return (
-    <div className="rounded-card border border-slate-200/70 bg-white p-3 shadow-card">
+    <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3">
       <p className="mb-2 text-sm font-semibold text-slate-700">{label}</p>
       <div className="mb-2 flex items-center gap-2">
         <span className="text-xs text-slate-500">General</span>
@@ -324,6 +324,20 @@ function DetailRow({
   );
 }
 
+/** One numbered step of the range form: its own row, so nothing ends up stranded in another grid. */
+function Step({ n, title, hint, children }: { n: number; title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="border-b border-slate-100 px-5 py-4 last:border-0">
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span className="grid size-6 place-items-center rounded-full bg-brand-600 text-xs font-bold text-white">{n}</span>
+        <h3 className="font-display text-sm font-bold text-slate-900">{title}</h3>
+        {hint && <span className="text-xs text-slate-400">{hint}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 /**
  * Slab → Commission setup ("Set Commission Range"). Reached from the Slabs list Commission
  * link (?id=&name=). Rebuilds the legacy SlabCommission editor on our design system:
@@ -470,72 +484,79 @@ export function SlabCommissionScreen() {
         “My Commission Slabs”.
       </div>
 
-      {/* ── Set Commission Range form ─────────────────────────────────────────── */}
-      <div className="mb-6 rounded-card border border-slate-200/70 bg-white p-5 shadow-card">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Autocomplete
-            label="Service"
-            placeholder="Search service…"
-            value={serviceId}
-            options={(services.data ?? []).map((s) => ({ value: String(getField(s, 'ServiceID')), label: String(getField(s, 'Name') ?? '') }))}
-            onChange={(v) => { setServiceId(String(v)); setOperatorId(''); }}
-          />
-          <Autocomplete
-            label="Operator"
-            placeholder="Search operator…"
-            value={operatorId}
-            options={operators.map((o) => ({ value: String(getField(o, 'OperatorID')), label: String(getField(o, 'OperatorName') ?? '') }))}
-            onChange={(v) => {
-              const op = String(v);
-              setOperatorId(op);
-              // Start the new band where the last one for this operator ended.
-              if (op) { setFromAmount(String(nextFromFor(serviceId, op))); setToAmount(''); }
-            }}
-          />
-          <div>
-            <div className="grid grid-cols-2 gap-3">
-              <Input label="From Amount" type="number" value={fromAmount} onChange={(e) => setFromAmount(e.target.value)} />
-              <Input label="To Amount" type="number" value={toAmount} onChange={(e) => setToAmount(e.target.value)} />
+      {/* ── Set Commission Range form: three steps, each on its own row ───────── */}
+      <div className="mb-6 overflow-hidden rounded-card border border-slate-200/70 bg-white shadow-card">
+        <Step n={1} title="Service, operator and amount range">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.2fr]">
+            <Autocomplete
+              label="Service"
+              placeholder="Search service…"
+              value={serviceId}
+              options={(services.data ?? []).map((s) => ({ value: String(getField(s, 'ServiceID')), label: String(getField(s, 'Name') ?? '') }))}
+              onChange={(v) => { setServiceId(String(v)); setOperatorId(''); }}
+            />
+            <Autocomplete
+              label="Operator"
+              placeholder={serviceId ? 'Search operator…' : 'Pick a service first'}
+              value={operatorId}
+              options={operators.map((o) => ({ value: String(getField(o, 'OperatorID')), label: String(getField(o, 'OperatorName') ?? '') }))}
+              onChange={(v) => {
+                const op = String(v);
+                setOperatorId(op);
+                // Start the new band where the last one for this operator ended.
+                if (op) { setFromAmount(String(nextFromFor(serviceId, op))); setToAmount(''); }
+              }}
+            />
+            <div>
+              <div className="grid grid-cols-2 gap-3">
+                <Input label="From amount (₹)" type="number" min={0} value={fromAmount} onChange={(e) => setFromAmount(e.target.value)} />
+                <Input label="To amount (₹)" type="number" min={0} placeholder="e.g. 1000" value={toAmount} onChange={(e) => setToAmount(e.target.value)} />
+              </div>
+              {rangeError ? (
+                <p className="mt-1.5 text-xs font-medium text-danger-600">{rangeError}</p>
+              ) : serviceId && operatorId ? (
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Ranges cannot overlap — the next one starts at ₹{Number(nextFromFor(serviceId, operatorId)).toLocaleString('en-IN')}.
+                </p>
+              ) : null}
             </div>
-            {rangeError ? (
-              <p className="mt-1.5 text-xs font-medium text-danger-600">{rangeError}</p>
-            ) : serviceId && operatorId ? (
-              <p className="mt-1.5 text-xs text-slate-400">
-                Ranges cannot overlap — the next one starts at ₹{Number(nextFromFor(serviceId, operatorId)).toLocaleString('en-IN')}.
-              </p>
-            ) : null}
           </div>
-        </div>
+        </Step>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {ROLES.map(({ key, label }) => (
-            <RoleCommBlock key={key} label={label} state={roles[key]} onChange={(next) => setRoles((p) => ({ ...p, [key]: next }))} />
-          ))}
-          <GstBlock
-            gstType={gstType}
-            gstRate={gstRate}
-            sample={
-              roles.Retailer.type === 'PER'
-                ? ((Number(toAmount) || 0) * (Number(roles.Retailer.value) || 0)) / 100
-                : Number(roles.Retailer.value) || 0
-            }
-            onChange={(next) => {
-              if (next.gstType !== undefined) setGstType(normalizeGstType(next.gstType));
-              if (next.gstRate !== undefined) setGstRate(next.gstRate);
-            }}
-          />
-        </div>
-        <p className="mt-2 text-xs text-slate-400">
-          GST applies to every role on this band, and only to a <span className="font-medium text-slate-500">successful</span>{' '}
-          transaction — a failed one is refunded in full, commission included, so it earns nothing and owes no tax.
-          Leave it on <span className="font-medium text-slate-500">Follow profile</span> to keep using the Commission Tax
-          setting, and leave the <span className="font-medium text-slate-500">%</span> blank to take the rate from the tax
-          engine.
-        </p>
+        <Step n={2} title="Commission per role" hint="COM = commission paid to the role · SUR = surcharge taken from it · PER = percent of amount · FIX = flat ₹">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {ROLES.map(({ key, label }) => (
+              <RoleCommBlock key={key} label={label} state={roles[key]} onChange={(next) => setRoles((p) => ({ ...p, [key]: next }))} />
+            ))}
+          </div>
+        </Step>
 
-        <div className="mt-4 flex justify-end gap-2">
+        <Step n={3} title="GST on this band">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[22rem_1fr]">
+            <GstBlock
+              gstType={gstType}
+              gstRate={gstRate}
+              sample={
+                roles.Retailer.type === 'PER'
+                  ? ((Number(toAmount) || 0) * (Number(roles.Retailer.value) || 0)) / 100
+                  : Number(roles.Retailer.value) || 0
+              }
+              onChange={(next) => {
+                if (next.gstType !== undefined) setGstType(normalizeGstType(next.gstType));
+                if (next.gstRate !== undefined) setGstRate(next.gstRate);
+              }}
+            />
+            <ul className="space-y-1.5 rounded-lg bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-500">
+              <li>• GST applies to every role on this band, and only to a <b className="text-slate-600">successful</b> transaction — a failed one is refunded in full, so it earns nothing and owes no tax.</li>
+              <li>• <b className="text-slate-600">Follow profile</b> keeps using the Commission Tax setting for this service.</li>
+              <li>• Leave the <b className="text-slate-600">%</b> blank to take the rate from the tax engine.</li>
+            </ul>
+          </div>
+        </Step>
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-3">
           <Button variant="secondary" onClick={() => { setRoles(emptyRoles()); setOperatorId(''); setServiceId(''); setFromAmount('0'); setToAmount(''); setGstType('DEFAULT'); setGstRate(''); }}>Reset</Button>
-          <Button loading={createMut.isPending} disabled={!!rangeError || rangeIncomplete} onClick={onSave}><Save className="size-4" />Save</Button>
+          <Button loading={createMut.isPending} disabled={!!rangeError || rangeIncomplete} onClick={onSave}><Save className="size-4" />Save range</Button>
         </div>
       </div>
 

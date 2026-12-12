@@ -58,6 +58,8 @@ export function QuickServices({ compact = false }: { compact?: boolean }) {
   // Nothing pinned and nothing loading → a single invitation rather than an empty card, so the
   // feature is discoverable instead of being a row that only appears once you already know.
   const empty = !pinnedQ.isLoading && pinned.length === 0;
+  // Nothing pinned yet: the server fills the row from what this retailer uses most.
+  const auto = pinned.length > 0 && pinned.every((p) => p.IsAuto);
 
   return (
     <>
@@ -73,6 +75,11 @@ export function QuickServices({ compact = false }: { compact?: boolean }) {
           >
             <Star className={cn(compact ? 'size-3' : 'size-4', 'text-amber-500')} />
             Quick services
+            {auto && (
+              <span className="ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-amber-700" title="Picked from the services you used most in the last 60 days. Customize to pin your own.">
+                Most used
+              </span>
+            )}
           </h2>
           <button
             type="button"
@@ -80,7 +87,7 @@ export function QuickServices({ compact = false }: { compact?: boolean }) {
             className="flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700"
           >
             <Pencil className="size-3.5" />
-            {empty ? 'Choose' : 'Edit'}
+            {empty ? 'Choose' : auto ? 'Customize' : 'Edit'}
           </button>
         </div>
 

@@ -72,6 +72,19 @@ namespace FintechApp.Repositories
             return updated;
         }
 
+        // Same targeted-UPDATE rule as the limit: the access switch must never write the balance.
+        public async Task<int> SetCashCollectionEnabled(int userID, bool enabled)
+        {
+            int updated = await _context.CashCollectionMasters
+                .Where(x => x.UserID == userID && !x.IsDeleted)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.IsCashCollectionEnabled, enabled)
+                    .SetProperty(x => x.UpdatedateTime, DateTime.UtcNow));
+
+            if (updated > 0) _listCache.Remove(CacheKeys.AllCashCollectionMasters);
+            return updated;
+        }
+
         public async Task<OutstandingDeltaResult> TryApplyDelta(int userID, decimal delta, bool enforceLimit, decimal effectiveLimit)
         {
             // One statement: test both guards and apply the change under the row lock, returning

@@ -1,261 +1,301 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Bell, Check, LifeBuoy, MessageSquareWarning, RotateCcw, Send, Timer, Wallet,
+  ArrowLeftRight, BellRing, ChevronRight, ClipboardList, CreditCard, Fingerprint, HandCoins,
+  Landmark, LifeBuoy, MessageSquareWarning, ReceiptText, Smartphone, Timer, Undo2, Wallet, X,
   type LucideIcon,
 } from 'lucide-react';
 import { useLiveSummary } from '@/features/live/useLiveSummary';
 import type { LiveQueue, QueueTone } from '@/api/live.api';
 import { findScreen } from '@/screens/registry';
 import { haptic } from '@/lib/native';
+import { useAuth } from '@/features/auth/AuthContext';
+import { isRetailer } from '@/lib/roles';
 import { cn } from '@/lib/cn';
 
 /**
- * The work-queue strip: what is waiting for you, on every screen.
+ * The work queues: what is waiting for you, on every screen.
  *
- * Drawn as ONE bar with hairline-separated segments rather than a scatter of floating pills.
- * The pills read as seven unrelated objects — mostly showing zero, each with its own outline and
- * its own shadow — which is a lot of visual weight for "nothing is happening". Segments inside a
- * single container read as one control: the eye follows one line instead of counting shapes.
+ * Desktop: a slim toolbar joined to the bottom of the header (WorkQueueBar): every queue as a
+ * monochrome icon with its count beside it, the count turning into a coloured badge while work waits. It replaced a floating card above the page, which read as a separate widget
+ * and pushed every screen down.
  *
- * When every queue is empty the bar collapses to a single quiet "All clear" instead of a row of
- * greyed zeros. A row of zeros is the state the strip is in most of the time, so it is the state
- * worth designing: it should take up almost no attention, and it should not look broken.
+ * Phone / Android: one icon in the app bar next to the bell (WorkQueueButton). Its badge is the total,
+ * and a tap opens a sheet listing every queue. A row of icons inside the page fought the mobile layout.
  *
- * Order is the operator's. Segments are dragged to rearrange and the order is remembered per user
- * per browser, because which queue matters most is a matter of the job, not of the product.
- *
- * Numbers come from the shared live feed (see useLiveSummary), so this costs no request of its
- * own however many pieces of chrome are on screen.
+ * Numbers come from the shared live feed (see useLiveSummary), so this costs no request of its own.
  */
 
 /** One icon per server-side queue key. An unknown key falls back rather than disappearing. */
 const ICONS: Record<string, LucideIcon> = {
-  'pending-recharge': Timer,
-  'pending-dmt': Send,
+  'pending-recharge': Smartphone,
+  'pending-dmt': ArrowLeftRight,
+  'pending-bbps': ReceiptText,
+  'pending-payout': Landmark,
+  'pending-aeps': Fingerprint,
+  'pending-matm': CreditCard,
+  'pending-cashdeposit': HandCoins,
   'fund-request': Wallet,
   'my-fund-request': Wallet,
-  'fund-reverse-request': RotateCcw,
+  'fund-reverse-request': Undo2,
   complaint: MessageSquareWarning,
   ticket: LifeBuoy,
-  'unread-alert': Bell,
+  'unread-alert': BellRing,
 };
 
-/** Tint per urgency. Money stuck in a pending transaction should not look like an unread notice. */
-const TONES: Record<QueueTone, string> = {
-  danger: 'text-danger-600',
-  warning: 'text-warning-600',
-  info: 'text-brand-600',
-  success: 'text-success-600',
-};
-
-/** The dot that marks a queue with something in it, so urgency reads without parsing numbers. */
-const DOTS: Record<QueueTone, string> = {
+/** Count badge per urgency. */
+const BADGES: Record<QueueTone, string> = {
   danger: 'bg-danger-500',
   warning: 'bg-warning-500',
-  info: 'bg-brand-500',
+  info: 'bg-brand-600',
   success: 'bg-success-500',
 };
 
-const ORDER_KEY = 'fino.workqueue.order';
+/**
+ * Fixed left-to-right sequence: money services in the order a counter sells them, then the desks
+ * (fund, complaints, tickets) and alerts last.
+ */
+const SEQUENCE = [
+  'pending-recharge',
+  'pending-bbps',
+  'pending-dmt',
+  'pending-payout',
+  'pending-aeps',
+  'pending-matm',
+  'pending-cashdeposit',
+  'pending-other',
+  'fund-request',
+  'my-fund-request',
+  'fund-reverse-request',
+  'complaint',
+  'ticket',
+  'unread-alert',
+];
 
-/** Backend menu URL → in-app route, the same mapping the sidebar uses. */
-function hrefFor(url: string): string {
+const SHORT: Record<string, string> = {
+  'pending-recharge': 'Recharge',
+  'pending-dmt': 'DMT',
+  'pending-bbps': 'Bill Payment',
+  'pending-payout': 'Payout',
+  'pending-aeps': 'AEPS',
+  'pending-matm': 'Micro ATM',
+  'pending-cashdeposit': 'Cash Deposit',
+  'pending-other': 'Other',
+  'fund-request': 'Fund Requests',
+  'my-fund-request': 'My Fund Requests',
+  'fund-reverse-request': 'Reverse Requests',
+  complaint: 'Complaints',
+  ticket: 'Tickets',
+  'unread-alert': 'Alerts',
+};
+
+function shortLabel(q: LiveQueue): string {
+  return SHORT[q.key] ?? (q.label.replace(/^(my )?pending /i, '') || q.key);
+}
+
+function iconFor(q: LiveQueue): LucideIcon {
+  return ICONS[q.key] ?? (q.key.startsWith('pending-') ? Timer : BellRing);
+}
+
+/**
+ * Queue → in-app route, the same mapping the sidebar uses. A service queue that lands on the
+ * Pending Queues hub (Bill Payment, Payout, AEPS, Micro ATM, ...) opens that service's own queue
+ * there rather than the list of every queue, so the icon leads to the work it counted.
+ */
+function hrefFor(q: LiveQueue): string {
+  const url = q.url;
   if (!url) return '/dashboard';
   if (/^\/Transaction$/i.test(url)) return '/recharge';
   if (/^\/DMTTransaction$/i.test(url)) return '/dmt';
-  if (findScreen(url)) return `/s${url}`;
-  return '/coming-soon';
-}
-
-function readOrder(): string[] {
-  try {
-    const raw = localStorage.getItem(ORDER_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : [];
-  } catch {
-    // Private mode / blocked storage — the server's own order is a perfectly good default.
-    return [];
+  if (!findScreen(url)) return '/coming-soon';
+  if (/^\/PendingQueues$/i.test(url) && q.key.startsWith('pending-') && q.key !== 'pending-other') {
+    return `/s${url}?kind=${encodeURIComponent(q.key.slice('pending-'.length).toUpperCase())}`;
   }
+  return `/s${url}`;
 }
 
-function writeOrder(keys: string[]): void {
-  try {
-    localStorage.setItem(ORDER_KEY, JSON.stringify(keys));
-  } catch {
-    /* ignore — the order is a convenience, never state the app depends on */
-  }
-}
-
-/** Apply the remembered order, keeping any queue the server added since as a tail. */
-function applyOrder(items: LiveQueue[], order: string[]): LiveQueue[] {
-  if (order.length === 0) return items;
-  const rank = new Map(order.map((k, i) => [k, i]));
-  return [...items].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
-}
-
-export function WorkQueueStrip({ className }: { className?: string }) {
-  const navigate = useNavigate();
+/**
+ * Every queue, always, in the fixed sequence — zero included, so the operator sees each service
+ * and desk is being counted rather than wondering where one went.
+ */
+function useQueues() {
   const { summary } = useLiveSummary();
+  const { user } = useAuth();
+  // Retailers get no strip (WorkQueueService sends them none). Checked here too so an API that
+  // has not been redeployed yet cannot bring the row back on a retailer's counter.
+  const hidden = isRetailer(user?.UserTypeID ?? 0);
+  return useMemo(() => {
+    const queues = hidden ? [] : summary.queues;
+    const rank = new Map(SEQUENCE.map((k, i) => [k, i]));
+    const shown = [...queues].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
+    const pending = queues.reduce((n, q) => n + q.count, 0);
+    return { all: queues, shown, pending };
+  }, [summary.queues, hidden]);
+}
 
-  const [order, setOrder] = useState<string[]>(readOrder);
-  const [dragKey, setDragKey] = useState<string | null>(null);
-  const [overKey, setOverKey] = useState<string | null>(null);
-  // Touch drag needs its own bookkeeping: there is no HTML5 drag-and-drop on a phone, and the
-  // Android shell is exactly where this strip is most useful.
-  const touchOrigin = useRef<string | null>(null);
-
-  const items = useMemo(() => applyOrder(summary.queues, order), [summary.queues, order]);
-  const pending = useMemo(() => items.reduce((n, i) => n + i.count, 0), [items]);
-
-  const move = useCallback(
-    (from: string, to: string) => {
-      if (from === to) return;
-      const keys = items.map((i) => i.key);
-      const fromIdx = keys.indexOf(from);
-      const toIdx = keys.indexOf(to);
-      if (fromIdx < 0 || toIdx < 0) return;
-      // Remove first, then insert at the target's index: the dragged segment ends up exactly where
-      // the one it was dropped on used to be, in either direction.
-      const [moved] = keys.splice(fromIdx, 1);
-      keys.splice(toIdx, 0, moved);
-      setOrder(keys);
-      writeOrder(keys);
-      haptic();
-    },
-    [items],
+function Badge({ count, tone, className }: { count: number; tone: QueueTone; className?: string }) {
+  return (
+    <span
+      className={cn(
+        'grid min-w-[17px] place-items-center rounded-full px-1 text-[10px] font-bold leading-[17px] text-white tabular-nums',
+        BADGES[tone] ?? BADGES.info,
+        className,
+      )}
+    >
+      {count > 99 ? '99+' : count}
+    </span>
   );
+}
 
-  // A drag that ends outside any segment must still clear the highlight, or the bar is left
-  // looking like it is mid-drag forever.
-  useEffect(() => {
-    const clear = () => {
-      setDragKey(null);
-      setOverKey(null);
-      touchOrigin.current = null;
-    };
-    window.addEventListener('dragend', clear);
-    window.addEventListener('drop', clear);
-    return () => {
-      window.removeEventListener('dragend', clear);
-      window.removeEventListener('drop', clear);
-    };
-  }, []);
+/* ------------------------------------------------------------------ desktop toolbar */
 
-  // Nothing to show before the first answer arrives. Rendering a skeleton row on every screen
-  // would be more visual noise than the strip itself is worth.
-  if (items.length === 0) return null;
+export function WorkQueueBar() {
+  const navigate = useNavigate();
+  const { all, shown } = useQueues();
 
-  // Everything empty: one quiet line. This is the usual state, so it gets the lightest treatment
-  // the bar has — present enough to confirm it is working, faint enough to ignore.
-  if (pending === 0) {
-    return (
-      <div className={cn('flex items-center', className)}>
-        <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-400 shadow-sm">
-          <Check className="size-3.5 text-success-500" />
-          All clear
-        </span>
-      </div>
-    );
-  }
+  // Nothing to draw before the first answer arrives — an empty band would just be a grey line.
+  if (all.length === 0) return null;
 
   return (
-    <div className={cn('flex items-center', className)}>
-      <div
-        role="navigation"
-        aria-label="Work queues"
-        className="inline-flex max-w-full items-center divide-x divide-slate-100 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm"
-        style={{ scrollbarWidth: 'none' }}
-      >
-        {items.map((item) => {
-          const Icon = ICONS[item.key] ?? Bell;
+    <nav
+      aria-label="Work queues"
+      className="flex h-11 shrink-0 items-center justify-end border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur sm:px-6"
+    >
+      {/* No overflow clip here: it would also clip the hover labels below the bar. */}
+      <div className="flex min-w-0 items-center gap-0.5">
+        {shown.map((item, i) => {
+          const Icon = iconFor(item);
           const has = item.count > 0;
-          const dragging = dragKey === item.key;
-          const isOver = overKey === item.key && dragKey !== null && dragKey !== item.key;
-
+          // A hairline between the service queues and the desk queues (fund, complaints, ...).
+          const divider = i > 0 && shown[i - 1].key.startsWith('pending-') && !item.key.startsWith('pending-');
           return (
-            <button
-              key={item.key}
-              type="button"
-              draggable
-              onDragStart={(e) => {
-                setDragKey(item.key);
-                e.dataTransfer.effectAllowed = 'move';
-                // Firefox refuses to start a drag without payload.
-                e.dataTransfer.setData('text/plain', item.key);
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                setOverKey(item.key);
-              }}
-              onDragLeave={() => setOverKey((k) => (k === item.key ? null : k))}
-              onDrop={(e) => {
-                e.preventDefault();
-                const from = e.dataTransfer.getData('text/plain') || dragKey;
-                if (from) move(from, item.key);
-                setDragKey(null);
-                setOverKey(null);
-              }}
-              // ---- touch: reorder for the phone / Android shell ----
-              onTouchStart={() => {
-                touchOrigin.current = item.key;
-              }}
-              onTouchMove={(e) => {
-                const t = e.touches[0];
-                if (!t || !touchOrigin.current) return;
-                const el = document.elementFromPoint(t.clientX, t.clientY);
-                const seg = el?.closest<HTMLElement>('[data-queue-key]');
-                const key = seg?.dataset.queueKey ?? null;
-                // Only treat it as a drag once the finger has actually left the origin segment —
-                // otherwise every tap would be read as a one-element reorder and swallow the click.
-                if (key && key !== touchOrigin.current) {
-                  setDragKey(touchOrigin.current);
-                  setOverKey(key);
-                }
-              }}
-              onTouchEnd={() => {
-                if (dragKey && overKey) move(dragKey, overKey);
-                setDragKey(null);
-                setOverKey(null);
-                touchOrigin.current = null;
-              }}
-              data-queue-key={item.key}
-              onClick={() => {
-                // A finished drag is not a click. Without this the segment you dropped onto would
-                // also navigate away from the page you are reordering on.
-                if (dragKey) return;
-                haptic();
-                navigate(hrefFor(item.url));
-              }}
-              title={`${item.label}: ${item.count}`}
-              aria-label={`${item.label}, ${item.count}. Opens the ${item.label.toLowerCase()} page.`}
-              className={cn(
-                'relative flex h-9 shrink-0 cursor-grab items-center gap-2 px-3 text-xs font-semibold tabular-nums transition-colors',
-                'first:pl-3.5 last:pr-3.5 hover:bg-slate-50 active:cursor-grabbing',
-                has ? TONES[item.tone] ?? TONES.info : 'text-slate-400',
-                dragging && 'opacity-40',
-                // An inset ring marks the drop target without shifting the bar by a pixel —
-                // an outer ring on a divided row makes every neighbour appear to jump.
-                isOver && 'ring-2 ring-inset ring-brand-500',
-              )}
-            >
-              <span className="relative grid place-items-center">
-                <Icon className="size-4 shrink-0" />
-                {has && (
-                  <span
-                    className={cn(
-                      'absolute -right-1 -top-1 size-1.5 rounded-full ring-2 ring-white',
-                      DOTS[item.tone] ?? DOTS.info,
-                    )}
-                  />
+            <div key={item.key} className="flex shrink-0 items-center">
+              {divider && <span className="mx-2 h-5 w-px bg-slate-300" />}
+              <button
+                type="button"
+                onClick={() => navigate(hrefFor(item))}
+                title={`${shortLabel(item)} · ${item.count} pending`}
+                aria-label={`${shortLabel(item)}, ${item.count} pending`}
+                className={cn(
+                  'group relative grid size-9 place-items-center rounded-lg transition-colors',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+                  has ? 'text-slate-800 hover:bg-white' : 'text-slate-500 hover:bg-white hover:text-brand-600',
                 )}
-              </span>
-              <span className={cn(!has && 'text-slate-300')}>{item.count}</span>
-            </button>
+              >
+                <Icon className="size-5" strokeWidth={1.9} />
+                {/* The count sits small at the icon's bottom-right corner, like a subscript. */}
+                <span
+                  className={cn(
+                    'absolute bottom-0.5 right-0 grid h-3.5 min-w-3.5 place-items-center rounded-full px-[3px] text-[9px] font-bold leading-none tabular-nums ring-[1.5px] ring-slate-50',
+                    has ? cn(BADGES[item.tone] ?? BADGES.info, 'text-white') : 'bg-slate-200 text-slate-500',
+                  )}
+                >
+                  {item.count > 99 ? '99+' : item.count}
+                </span>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none absolute right-0 top-full z-30 mt-1 hidden whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-lg group-hover:block"
+                >
+                  {shortLabel(item)}
+                  <span className="ml-1.5 text-white/60">{item.count}</span>
+                </span>
+              </button>
+            </div>
           );
         })}
       </div>
-    </div>
+    </nav>
+  );
+}
+
+/* ------------------------------------------------------------------ phone / Android */
+
+export function WorkQueueButton() {
+  const navigate = useNavigate();
+  const { all, shown, pending } = useQueues();
+  const [open, setOpen] = useState(false);
+
+  if (all.length === 0) return null;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          haptic();
+          setOpen(true);
+        }}
+        aria-label={`Work queues, ${pending} pending`}
+        className="relative grid size-9 place-items-center rounded-lg text-[var(--ui-fore)]/85 transition-colors hover:bg-white/10"
+      >
+        <ClipboardList className="size-5" />
+        {pending > 0 && (
+          <Badge count={pending} tone="danger" className="absolute -right-0.5 -top-0.5 ring-2 ring-white/90" />
+        )}
+      </button>
+
+      {open && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div className="absolute inset-0 bg-ink-950/50" onClick={() => setOpen(false)} />
+          <div
+            className="relative max-h-[80dvh] overflow-y-auto rounded-t-2xl bg-white animate-rise"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)' }}
+          >
+            <div className="sticky top-0 flex items-center gap-3 border-b border-slate-100 bg-white px-4 py-3">
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold text-slate-900">Work queues</span>
+                <span className={cn('text-xs font-medium', pending > 0 ? 'text-danger-600' : 'text-slate-500')}>
+                  {pending} pending
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close"
+                className="-mr-2 grid size-10 place-items-center text-slate-500"
+              >
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <ul className="divide-y divide-slate-100">
+              {shown.map((item) => {
+                const Icon = iconFor(item);
+                const has = item.count > 0;
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        haptic();
+                        setOpen(false);
+                        navigate(hrefFor(item));
+                      }}
+                      className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-50"
+                    >
+                      <span
+                        className={cn(
+                          'grid size-9 shrink-0 place-items-center rounded-xl',
+                          has ? 'bg-danger-50 text-danger-600' : 'bg-slate-100 text-slate-500',
+                        )}
+                      >
+                        <Icon className="size-[1.1rem]" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-800">{shortLabel(item)}</span>
+                      {has ? (
+                        <Badge count={item.count} tone={item.tone} className="h-5 min-w-5 text-[11px] leading-5" />
+                      ) : (
+                        <span className="text-xs tabular-nums text-slate-400">0</span>
+                      )}
+                      <ChevronRight className="size-4 shrink-0 text-slate-300" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

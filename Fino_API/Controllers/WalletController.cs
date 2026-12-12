@@ -17,12 +17,15 @@ namespace FintechApp.Controllers
     public class WalletController : ControllerBase
     {
         private readonly IWalletMasterService _walletMasterService;
+        private readonly IUserServiceAccessService _serviceAccess;
         private readonly EncryptDecrypt _encryptDecrypt;
         private readonly Logger _logger;
 
-        public WalletController(IWalletMasterService walletMasterService, IConfiguration configuration)
+        public WalletController(IWalletMasterService walletMasterService, IUserServiceAccessService serviceAccess,
+            IConfiguration configuration)
         {
             _walletMasterService = walletMasterService;
+            _serviceAccess = serviceAccess;
             _logger = new Logger();
 
             string encryptionKey = configuration["Encryption:Key"] ?? string.Empty;
@@ -36,6 +39,16 @@ namespace FintechApp.Controllers
             try
             {
                 wallets = await _walletMasterService.Select();
+
+                // A wallet whose every service is Off for the caller is not theirs to see: it drops
+                // from their balance tiles, pickers and (for the DMT wallet) every DMT screen, which
+                // key off this list. Admin / support and never-configured users get an empty set.
+                int callerID = CallerID(aPIRequest);
+                if (callerID > 0)
+                {
+                    var hidden = await _serviceAccess.GetHiddenWalletIDs(callerID);
+                    if (hidden.Count > 0) wallets = wallets.Where(w => !hidden.Contains(w.WalletID)).ToList();
+                }
             }
             catch (Exception ex)
             {
@@ -44,6 +57,21 @@ namespace FintechApp.Controllers
                     );
             }
             return ResponseProcess.GetSuccessResponse(JsonConvert.SerializeObject(wallets));
+        }
+
+        /// <summary>The signed-in caller, or 0 when the key data can't be read (list left unfiltered).</summary>
+        private int CallerID(APIRequest aPIRequest)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(aPIRequest?.KeyData)) return 0;
+                var key = JsonConvert.DeserializeObject<KeyDataModel>(_encryptDecrypt.Decrypt(aPIRequest.KeyData));
+                return key?.UserID ?? 0;
+            }
+            catch
+            {
+                return 0;
+            }
         }
         // All wallets incl. disabled — admin management list (rename / enable-disable).
         [HttpPost("SelectAll")]

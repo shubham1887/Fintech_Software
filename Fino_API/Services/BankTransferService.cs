@@ -317,6 +317,11 @@ namespace FintechApp.Services
                     ProviderRequestID = providerRequestID,
                     OpeningBalance = openingBalance,
                     IPAddress = ipAddress,
+                    ProviderRecipientID = request.ProviderRecipientID ?? string.Empty,
+                    ProviderOtp = request.ProviderOtp ?? string.Empty,
+                    ProviderOtpRefID = request.ProviderOtpRefID ?? string.Empty,
+                    Latitude = request.Latitude ?? string.Empty,
+                    Longitude = request.Longitude ?? string.Empty,
                 }));
             }
             catch (Exception ex)
@@ -400,6 +405,11 @@ namespace FintechApp.Services
             public string ProviderRequestID { get; init; } = string.Empty;
             public decimal OpeningBalance { get; init; }
             public string IPAddress { get; init; } = string.Empty;
+            public string ProviderRecipientID { get; init; } = string.Empty;
+            public string ProviderOtp { get; init; } = string.Empty;
+            public string ProviderOtpRefID { get; init; } = string.Empty;
+            public string Latitude { get; init; } = string.Empty;
+            public string Longitude { get; init; } = string.Empty;
         }
 
         // Send the transfer upstream, log the exchange, and settle the local transaction on the
@@ -428,8 +438,41 @@ namespace FintechApp.Services
                 SenderID = c.SenderID,
                 BeneficiaryID = c.BeneficiaryID,
                 ProviderRequestID = c.ProviderRequestID,
-                IPAddress = c.IPAddress
+                IPAddress = c.IPAddress,
+                ProviderRecipientID = c.ProviderRecipientID,
+                ProviderOtp = c.ProviderOtp,
+                ProviderOtpRefID = c.ProviderOtpRefID,
+                Latitude = c.Latitude,
+                Longitude = c.Longitude
             });
+
+            // Gateways that declined this transfer before the one that answered last (DMT sequence
+            // failover: JaiJui "FAILURE" -> RabiPay). Each gets its own log row, in the order tried,
+            // so the Log shows every provider the transfer went to — not only the final one.
+            foreach (var earlier in dispatch.EarlierAttempts)
+            {
+                try
+                {
+                    await _logRepo.Insert(new ProviderRequestResponseLog
+                    {
+                        ProviderID = earlier.ProviderID,
+                        UserID = c.UserID > 0 ? c.UserID : null,
+                        TransactionID = c.TransactionID,
+                        ServiceID = c.ServiceID,
+                        IPAddress = c.IPAddress,
+                        Through = c.Kind.ToString(),
+                        Request = Truncate(string.IsNullOrWhiteSpace(earlier.RawRequest)
+                            ? $"{c.Kind} {c.Amount:0.00} → {c.AccountNo} ({c.IFSC}) {c.PaymentType} req={c.ProviderRequestID}"
+                            : earlier.RawRequest, 8000),
+                        Response = Truncate(string.IsNullOrWhiteSpace(earlier.RawResponse)
+                            ? $"{earlier.Status}: {earlier.Message}"
+                            : earlier.RawResponse, 8000),
+                        DateTime = now,
+                        UpdatedateTime = now
+                    });
+                }
+                catch (Exception logEx) { _logger.Write(logEx); }
+            }
 
             // Record the provider request/response so the DMT report's "Log" action has data
             // (mirrors what ProviderGatewayService does for recharge/BBPS). Never fatal.

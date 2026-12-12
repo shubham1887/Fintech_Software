@@ -180,6 +180,11 @@ namespace FintechApp.Entities
         /// <summary>Why it was flagged, in words. Empty when it was not.</summary>
         [Column(TypeName = "varchar(250)")]
         public string DuplicateReason { get; set; } = string.Empty;
+
+        /// <summary>What a person wrote when they said what this line is — "opening capital from
+        /// the director", "reversed by the bank on the 16th". Read by people, never by the engine.</summary>
+        [Column(TypeName = "nvarchar(300)")]
+        public string UserNote { get; set; } = string.Empty;
     }
 
     /// <summary>
@@ -207,5 +212,10 @@ namespace FintechApp.Entities
         public decimal Variance { get; set; }
 
         public int MatchedByUserID { get; set; }
+
+        /// <summary>Why the two were paired by hand — and, once the pair is broken, why it was
+        /// broken. The row is soft-deleted on unmatch, so the reason stays with it.</summary>
+        [Column(TypeName = "nvarchar(300)")]
+        public string Note { get; set; } = string.Empty;
     }
 }

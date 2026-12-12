@@ -26,6 +26,15 @@ namespace FintechApp.Interfaces.Providers
         public string BeneficiaryID { get; set; } = string.Empty;
         public string ProviderRequestID { get; set; } = string.Empty;
         public string IPAddress { get; set; } = string.Empty;
+
+        // Pure-DMT rails that register the recipient upstream and OTP every transfer (Eko): the
+        // upstream recipient id, and the OTP the sender just received with its reference. Empty on
+        // every other rail.
+        public string ProviderRecipientID { get; set; } = string.Empty;
+        public string ProviderOtp { get; set; } = string.Empty;
+        public string ProviderOtpRefID { get; set; } = string.Empty;
+        public string Latitude { get; set; } = string.Empty;
+        public string Longitude { get; set; } = string.Empty;
     }
 
     public class BankTransferProviderResult
@@ -51,6 +60,21 @@ namespace FintechApp.Interfaces.Providers
         // report). Populated by the provider client; empty for providers that make no external call.
         public string RawRequest { get; set; } = string.Empty;
         public string RawResponse { get; set; } = string.Empty;
+
+        /// <summary>
+        /// True only when this FAILED result is certain that no money moved upstream: the request
+        /// never left our server, or the provider answered with an explicit decline. Only then may
+        /// the router hand the same transfer to the next gateway in the DMT sequence. A transport
+        /// failure / timeout is never marked, because the transfer may still be going ahead.
+        /// </summary>
+        public bool NothingMoved { get; set; }
+
+        /// <summary>
+        /// Gateways that declined this same transfer before the one whose answer this is (DMT
+        /// sequence failover). Each is written to the provider log as its own row, so the log shows
+        /// JaiJui's "FAILURE" followed by RabiPay's reply instead of only the last provider.
+        /// </summary>
+        public List<BankTransferProviderResult> EarlierAttempts { get; set; } = new();
     }
 
     // What a status enquiry needs: the reference the transfer was SENT with. JaiJui (and every other
@@ -63,6 +87,11 @@ namespace FintechApp.Interfaces.Providers
         public int ServiceID { get; set; }
         public string ProviderRequestID { get; set; } = string.Empty;
         public string IPAddress { get; set; } = string.Empty;
+
+        // The provider that actually took the transfer (TransactionMaster.ProviderID). The enquiry
+        // goes to THAT provider, not to whichever gateway is first in the sequence today — after a
+        // switch from JaiJui to RabiPay, a pending JaiJui transfer must still be asked of JaiJui.
+        public int ProviderID { get; set; }
     }
 
     public class BankTransferStatusResult
@@ -89,5 +118,23 @@ namespace FintechApp.Interfaces.Providers
         // status check had nowhere to go: the enquiry resolved no endpoint and every PENDING transfer
         // sat there until someone settled it by hand.
         Task<BankTransferStatusResult> CheckTransferStatus(BankTransferStatusContext context);
+
+        // Which rail a transfer sent right now would go to ("JAIJUI", "NEXMINT", "RABIPAY", "EKO"),
+        // or "" when none. The Money Transfer screen asks so it shows the extra steps a rail needs
+        // (Eko: sender eKYC, recipient at Eko, per-transfer OTP) only when that rail is in force.
+        Task<string> ActiveRail() => Task.FromResult(string.Empty);
+
+        // The gateways a transfer can go out through right now (active in DMT Settings AND in Add
+        // API), in DMT Settings Sequence order. The routing screens use it to warn when a rule
+        // names a provider that would refuse the transfer.
+        Task<List<DmtLiveGateway>> LiveGateways() => Task.FromResult(new List<DmtLiveGateway>());
+    }
+
+    public class DmtLiveGateway
+    {
+        public int ProviderID { get; set; }
+        public string ProviderName { get; set; } = string.Empty;
+        public string Family { get; set; } = string.Empty;
+        public int Sequence { get; set; }
     }
 }

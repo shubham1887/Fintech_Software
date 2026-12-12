@@ -43,6 +43,11 @@ import com.fintech.portal.web.FileChooser
 import com.fintech.portal.web.PortalChromeClient
 import com.fintech.portal.web.PortalWebViewClient
 import com.fintech.portal.web.UrlRouter
+import com.fintech.portal.location.LocationTracker
+import com.fintech.portal.update.UpdateManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -64,6 +69,26 @@ class MainActivity : AppCompatActivity() {
     private var pageFailed = false
     private var overlayHidden = false
     private var notificationPermissionAsked = false
+
+    private lateinit var gates: Gates
+    private var foregroundTicker: Job? = null
+    private var lastLocationAt = 0L
+    private var updateCheckRunning = false
+    private var locationPermissionCallback: ((Boolean) -> Unit)? = null
+
+    /**
+     * Fine AND coarse in one request. Android 12+ silently ignores a request for
+     * ACCESS_FINE_LOCATION on its own — no dialog, just "denied" — which is why the WebView's
+     * geolocation (and with it the location-required sign-in) never worked on newer phones.
+     */
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result.values.any { it } || LocationTracker.hasPermission(this)
+        locationPermissionCallback?.invoke(granted)
+        locationPermissionCallback = null
+        if (granted) captureLocation()
+    }
 
     private val config: AppConfig get() = ConfigStore.current
 
@@ -106,7 +131,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Gate check against the cached config — instant, no network
-        val blocked = Gates.check(this, config) { retry() }
+        // Gate check against the cached config and cached update manifest — instant, no
+        // network. Only maintenance keeps the page from loading; the update and location
+        // dialogs sit on top of a page that is already loading behind them.
+        gates = Gates(this, ::requestLocationPermission) { retry() }
+        gates.evaluate(config)
+        val blocked = config.maintenance
 
         if (savedInstanceState != null) {
             binding.webView.restoreState(savedInstanceState)
@@ -143,9 +173,15 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         binding.webView.onResume()
         if (System.currentTimeMillis() - ConfigStore.lastFetchedAt > CONFIG_TTL_MS) refreshConfig()
+        // Back from Settings (location switched on, install permission granted) or from the
+        // background: re-check everything that blocks the app, then resume the periodic work.
+        if (::gates.isInitialized) gates.evaluate(config)
+        startForegroundTicker()
     }
 
     override fun onPause() {
+        foregroundTicker?.cancel()
+        foregroundTicker = null
         binding.webView.onPause()
         CookieManager.getInstance().flush()
         super.onPause()
@@ -157,6 +193,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::gates.isInitialized) gates.release()
         fileChooser.release()
         binding.webView.apply {
             stopLoading()
@@ -283,6 +320,9 @@ class MainActivity : AppCompatActivity() {
                 // the device before it acts on the tap.
                 deliverPushToken()
                 deliverPendingPush()
+                // Whatever fix the phone already holds, so the login screen has a position
+                // before the person has finished typing their password.
+                emitToPage("location", LocationTracker.toJson(this, LocationTracker.lastKnown(this)))
             },
             onError = { message ->
                 pageFailed = true
@@ -302,7 +342,8 @@ class MainActivity : AppCompatActivity() {
                 if (progress >= 95 && !pageFailed) hideBrandOverlay()
             },
             onTitle = { },
-            requestPermission = { permission, callback -> requestPermission(permission, callback) }
+            requestPermission = { permission, callback -> requestPermission(permission, callback) },
+            requestLocationPermission = { callback -> requestLocationPermission(callback) }
         )
 
         if (config.allowDownloads) {
@@ -318,7 +359,9 @@ class MainActivity : AppCompatActivity() {
                 requestPermission = { permission, callback -> requestPermission(permission, callback) },
                 onLogout = { clearSessionAndRestart() },
                 onScrollAtTop = { atTop -> binding.swipeRefresh.pageAtTop = atTop },
-                onContentReady = { hideBrandOverlay() }
+                onContentReady = { hideBrandOverlay() },
+                onLocationRequested = { runOnUiThread { requestLocationFromPage() } },
+                onUpdateCheckRequested = { runOnUiThread { checkForUpdate(force = true) } }
             ),
             BRIDGE_NAME
         )
@@ -540,17 +583,114 @@ class MainActivity : AppCompatActivity() {
             callback(true)
             return
         }
+        if (permission == android.Manifest.permission.ACCESS_FINE_LOCATION ||
+            permission == android.Manifest.permission.ACCESS_COARSE_LOCATION
+        ) {
+            requestLocationPermission(callback)
+            return
+        }
         permissionCallback = callback
         permissionLauncher.launch(permission)
+    }
+
+    /** Location is always asked for as the fine + coarse pair (see [locationPermissionLauncher]). */
+    private fun requestLocationPermission(callback: (Boolean) -> Unit) {
+        if (LocationTracker.hasPermission(this)) {
+            callback(true)
+            return
+        }
+        // A second request while the first dialog is open would replace its callback and
+        // leave the first caller (the WebView's geolocation prompt) waiting forever.
+        val previous = locationPermissionCallback
+        locationPermissionCallback = if (previous == null) callback else { granted ->
+            previous(granted)
+            callback(granted)
+        }
+        if (previous == null) {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    // ------------------------------------------------------------- location
+
+    /** Take a fresh fix and hand it to the page as `native:location`. */
+    private fun captureLocation() {
+        lastLocationAt = System.currentTimeMillis()
+        if (!LocationTracker.hasPermission(this) || !LocationTracker.servicesOn(this)) {
+            emitToPage("location", LocationTracker.toJson(this, null))
+            return
+        }
+        LocationTracker.requestFresh(this) { fix ->
+            if (!isFinishing) emitToPage("location", LocationTracker.toJson(this, fix))
+        }
+    }
+
+    /** The page asked (sign-in button, or its own refresh). Missing permission → the gate. */
+    private fun requestLocationFromPage() {
+        if (!LocationTracker.hasPermission(this)) {
+            requestLocationPermission { granted ->
+                if (!granted) {
+                    emitToPage("location", LocationTracker.toJson(this, null))
+                    if (::gates.isInitialized) gates.evaluate(config)
+                }
+                // granted → the launcher's own callback already called captureLocation()
+            }
+            return
+        }
+        if (!LocationTracker.servicesOn(this) && ::gates.isInitialized) gates.evaluate(config)
+        captureLocation()
+    }
+
+    /**
+     * While the app is in the foreground: a location fix every `locationIntervalMinutes` and an
+     * update check every `updateCheckMinutes`. Stops in onPause — nothing runs in the background.
+     */
+    private fun startForegroundTicker() {
+        foregroundTicker?.cancel()
+        foregroundTicker = lifecycleScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                if (now - lastLocationAt >= config.locationIntervalMinutes * 60_000L) captureLocation()
+                if (now - UpdateManager.lastFetchedAt >= config.updateCheckMinutes * 60_000L) checkForUpdate()
+                delay(TICK_MS)
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- update
+
+    /** Read version.json; a newer build puts the update gate up straight away. */
+    private fun checkForUpdate(force: Boolean = false) {
+        if (updateCheckRunning) return
+        if (!force && System.currentTimeMillis() - UpdateManager.lastFetchedAt < UPDATE_MIN_GAP_MS) return
+        updateCheckRunning = true
+        lifecycleScope.launch {
+            try {
+                UpdateManager.refresh(config)
+                if (!isFinishing && ::gates.isInitialized) gates.evaluate(config)
+            } finally {
+                updateCheckRunning = false
+            }
+        }
     }
 
     /** Fetch the config in the background and apply what changed without a reload. */
     private fun refreshConfig() {
         lifecycleScope.launch {
-            if (!ConfigStore.refresh() || isFinishing) return@launch
-            applyBranding()
-            binding.swipeRefresh.isEnabled = ConfigStore.current.pullToRefresh
-            Gates.check(this@MainActivity, ConfigStore.current) { retry() }
+            val changed = ConfigStore.refresh()
+            if (isFinishing) return@launch
+            if (changed) {
+                applyBranding()
+                binding.swipeRefresh.isEnabled = ConfigStore.current.pullToRefresh
+            }
+            // The manifest URL can come from the config, so it is read after it.
+            UpdateManager.refresh(ConfigStore.current)
+            if (!isFinishing) gates.evaluate(ConfigStore.current)
         }
     }
 
@@ -577,5 +717,7 @@ class MainActivity : AppCompatActivity() {
         private const val EXIT_WINDOW_MS = 2000L
         private const val CONFIG_TTL_MS = 15 * 60 * 1000L
         private const val OVERLAY_TIMEOUT_MS = 12_000L
+        private const val TICK_MS = 60_000L
+        private const val UPDATE_MIN_GAP_MS = 60_000L
     }
 }

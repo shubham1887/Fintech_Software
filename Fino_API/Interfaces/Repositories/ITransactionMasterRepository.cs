@@ -75,6 +75,49 @@ namespace FintechApp.Interfaces.Repositories
     public interface ITransactionMasterRepository
     {
         Task<List<TransactionMaster>> GetAll(int userId, string status, string serviceType, DateTime? fromDate, DateTime? toDate, int pageNumber, int pageSize);
+
+        /// <summary>
+        /// The rows GetAll reads (not deleted; user when &gt; 0; status with its synonyms, "ALL"/empty
+        /// = any; DateTime inclusive on both ends), as a query, unordered and unpaged. For reports
+        /// that narrow, sum or page further IN SQL instead of loading the period with
+        /// GetAll(…, 1, int.MaxValue) and working in memory.
+        /// </summary>
+        IQueryable<TransactionMaster> Query(int userId, string status, DateTime? fromDate, DateTime? toDate);
+
+        // ── Summed in SQL (dashboard / Today's Summary / performance) ──────────────────────────
+        // The same rows GetAll(…, from, to, 1, int.MaxValue) returns, but summed by the database
+        // instead of loaded: a busy day is millions of rows, and these screens only need totals.
+
+        /// <summary>The period's transactions in <paramref name="scope"/>, summed per (service, status, r-offer). Dates are inclusive.</summary>
+        Task<List<TxnAggregateRow>> AggregateByServiceStatus(TxnScope scope, DateTime from, DateTime to);
+
+        /// <summary>A network's transactions summed per direct downline member: by DistributerUserID for a super-distributor's network, else by the transacting UserID.</summary>
+        Task<List<TxnChildAggregateRow>> AggregateByChild(TxnScope scope, bool bySuperNetwork, DateTime from, DateTime to);
+
+        /// <summary>
+        /// Successful transactions of [from, toInclusive] summed per user in SQL, for the admin GST
+        /// report; latest-transacting user first. userId &gt; 0 narrows it to that user.
+        /// </summary>
+        Task<List<GstAdminUserRow>> AggregateGstByUser(int userId, DateTime from, DateTime toInclusive);
+
+        /// <summary>Successful amount per calendar day, all users. Dates are inclusive.</summary>
+        Task<List<TxnDayAmountRow>> SuccessAmountByDay(DateTime from, DateTime to);
+
+        /// <summary>
+        /// The period's SUCCESS rows (all users) carrying only the columns the net-profit calculation
+        /// reads, so it can keep its per-transaction rounding without holding whole rows.
+        /// </summary>
+        Task<List<TransactionMaster>> GetSuccessForNetProfit(DateTime from, DateTime to);
+
+        /// <summary>Per-provider counts and amounts for a period (either bound may be open).</summary>
+        Task<List<TxnProviderAggregateRow>> AggregateByProvider(DateTime? from, DateTime? to);
+
+        /// <summary>All-time successful transactions bucketed by processing time in whole seconds (60 = 60 or more).</summary>
+        Task<List<TxnProcTimeRow>> SuccessProcessingTimeHistogram();
+
+        /// <summary>Successful rows in the period (one provider when <paramref name="providerId"/> is given) carrying only DateTime and UpdatedateTime, newest first.</summary>
+        Task<List<TransactionMaster>> GetSuccessTimings(DateTime from, DateTime to, int? providerId = null);
+
         Task<(int count, List<TransactionMaster> list)> GetFiltered(int userId, string status, List<int>? serviceIds, int serviceId, int operatorId, DateTime? fromDate, DateTime? toDate, int skip, int take, TxnTextFilter? text = null);
 
         /// <summary>
@@ -118,8 +161,10 @@ namespace FintechApp.Interfaces.Repositories
         // ProviderCommission (earned from the provider) and AdminCommission
         // (= ProviderCommission - retailer/distributor/super-distributor payouts).
         Task<int> UpdateCommissionOutcome(int transactionMasterID, decimal providerCommission, decimal adminCommission);
+        Task<int> UpdateProviderRequestID(int transactionMasterID, string providerRequestID);
         Task<int> GetPendingCount();
         Task<int> GetPendingDMTCount();
+        Task<Dictionary<int, int>> GetPendingCountsByService(int userId);
         Task<int> GetPendingUPICount();
 
         // Pending recharge-family transactions eligible for an automated status re-check:

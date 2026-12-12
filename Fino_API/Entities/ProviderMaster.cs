@@ -54,6 +54,18 @@ namespace FintechApp.Entities
         [DefaultValue(false)]
         public bool IsRealAPI { get; set; }
 
+        /// <summary>
+        /// A manual desk, not an API: a transaction routed here is never sent anywhere — it is
+        /// held as PENDING for the admin to settle by hand from the pending queue.
+        ///
+        /// Placed in a switching sequence after the real providers, it is the "if every API
+        /// declines, keep it for us" step. It has to be an explicit flag: a provider with no
+        /// response rules is otherwise skipped (its reply cannot be read), which is right for a
+        /// half-configured API and wrong for a desk that was never meant to be called.
+        /// </summary>
+        [DefaultValue(false)]
+        public bool IsManualHold { get; set; }
+
         [Column(TypeName = "varchar(200)")]
         public string LoginID { get; set; } = string.Empty;
 

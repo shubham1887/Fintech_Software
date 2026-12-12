@@ -50,5 +50,12 @@ namespace FintechApp.Interfaces.Repositories
         /// changed in the meantime. This loads the tracked row and touches only the flag.
         /// </summary>
         Task<bool> SetTwoFactorEnabled(int userId, bool enabled);
+
+        /// <summary>
+        /// Write the MPIN hash and/or the user's own MPIN opt-in, touching nothing else on the row
+        /// (same reason as SetTwoFactorEnabled: cached instances are detached snapshots).
+        /// A null argument leaves that column as it is.
+        /// </summary>
+        Task<bool> SetMpin(int userId, string? mpinHash, bool? enabled);
     }
 }

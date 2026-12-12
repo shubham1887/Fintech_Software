@@ -137,7 +137,8 @@ export function BankSetupScreen() {
   const toast = useToast();
   const qc = useQueryClient();
   const { user } = useAuth();
-  const canConfigure = user?.UserTypeID === UserTypeCode.Admin || user?.UserTypeID === UserTypeCode.SupportUser;
+  const canConfigure = user?.UserTypeID === UserTypeCode.Admin || user?.UserTypeID === UserTypeCode.SupportUser
+    || user?.UserTypeID === UserTypeCode.Accountant;
 
   const [tab, setTab] = useState<'banks' | 'formats' | 'rules' | 'duplicates'>('banks');
 

@@ -18,6 +18,12 @@ namespace FintechApp.Data
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<AuditLog> AuditLogs { get; set; }
         public DbSet<WrongPasswordLog> WrongPasswordLogs { get; set; }
+        // Security events (sign-ins, lockouts, password / role / settings changes, fund approvals)
+        // and the admin's allow / block list of addresses. Script 85.
+        public DbSet<SecurityAuditLog> SecurityAuditLogs { get; set; }
+        /// <summary>Signed-in users' position trail (script 88).</summary>
+        public DbSet<UserLocationLog> UserLocationLogs { get; set; }
+        public DbSet<SecurityIpRule> SecurityIpRules { get; set; }
         public DbSet<MenuItem> MenuItem { get; set; }
 
         public DbSet<SubMenuItem> SubMenuItem { get; set; }
@@ -56,6 +62,10 @@ namespace FintechApp.Data
         public DbSet<AppNotification> AppNotifications { get; set; }
         public DbSet<AppNotificationRecipient> AppNotificationRecipients { get; set; }
         public DbSet<UserDevice> UserDevices { get; set; }
+
+        // Admin WhatsApp inbox (Services/WhatsApp). Fed by the linked-device bridge.
+        public DbSet<WhatsAppChat> WhatsAppChats { get; set; }
+        public DbSet<WhatsAppMessage> WhatsAppMessages { get; set; }
 
         public DbSet<NewsMaster> NewsMasters { get; set; }
         public DbSet<SettingMaster> SettingMasters { get; set; }
@@ -291,6 +301,8 @@ namespace FintechApp.Data
         // How a commission is taxed — inclusive or exclusive, on the commission or on the whole
         // amount, and whether TDS is deducted. These answers used to be literals in the code.
         public DbSet<CommissionTaxProfile> CommissionTaxProfiles { get; set; }
+        public DbSet<ProviderTaxProfile> ProviderTaxProfiles { get; set; }
+        public DbSet<ProviderInvoiceLine> ProviderInvoiceLines { get; set; }
         // Which menu entries this install hides. Exceptions only - no row means the shipped
         // menu definition stands, which is what makes it safe on an install already running.
         public DbSet<MenuVisibilitySetting> MenuVisibilitySettings { get; set; }
@@ -454,6 +466,15 @@ namespace FintechApp.Data
                 .IsUnique()
                 .HasFilter("[FundTransactionID] > 0 AND [IsDeleted] = 0");
 
+            // A bill goes on ONE live provider-commission invoice (its own table, because the
+            // same bill is also on the retailer's commission invoice).
+            modelBuilder.Entity<ProviderInvoiceLine>()
+                .HasIndex(a => a.TransactionMasterID)
+                .IsUnique()
+                .HasFilter("[IsDeleted] = 0");
+            modelBuilder.Entity<ProviderInvoiceLine>().HasIndex(a => a.TaxInvoiceHeaderID);
+            modelBuilder.Entity<ProviderTaxProfile>().HasIndex(p => new { p.ProviderID, p.ServiceID });
+
             // Drives the daily "IRN still pending and the 30-day limit is approaching" alert.
             modelBuilder.Entity<EInvoiceLog>().HasIndex(e => new { e.Status, e.ReportingDeadline });
             modelBuilder.Entity<EInvoiceLog>().HasIndex(e => e.TaxInvoiceHeaderID);
@@ -563,6 +584,10 @@ namespace FintechApp.Data
 
             modelBuilder.Entity<LoginHistory>()
                 .HasIndex(l => new { l.UserID, l.Date });
+
+            modelBuilder.Entity<UserLocationLog>()
+                .HasIndex(l => new { l.UserID, l.UserLocationLogID })
+                .HasDatabaseName("IX_UserLocationLogs_User_Id");
 
             modelBuilder.Entity<LoginHistory>()
                 .HasOne(l => l.UserMaster)

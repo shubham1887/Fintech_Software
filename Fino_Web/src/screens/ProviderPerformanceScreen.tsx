@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { subDays } from 'date-fns';
 import {
   Bar,
   BarChart,
@@ -44,7 +43,7 @@ interface PerfRow {
  * provider names resolved via ProviderMaster/GetAll.
  */
 export function ProviderPerformanceScreen({ def }: CustomScreenProps) {
-  const [fromDate, setFromDate] = useState(() => apiDate(subDays(new Date(), 7)));
+  const [fromDate, setFromDate] = useState(() => apiDate(new Date()));
   const [toDate, setToDate] = useState(() => apiDate(new Date()));
   const [applied, setApplied] = useState({ fromDate, toDate });
 

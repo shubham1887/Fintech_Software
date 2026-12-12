@@ -126,17 +126,9 @@ namespace FintechApp.Helpers
                 // Preserve original JWT claim names (e.g. "sub") instead of mapping them to long
                 // WS-* URIs, so JwtAuthorization can read JwtRegisteredClaimNames.Sub / userTypeId.
                 tokenHandler.InboundClaimTypeMap.Clear();
-                var validationParameters = new TokenValidationParameters
-                {
-                    ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
-                    ValidateIssuer = true,
-                    ValidIssuer = jwtSettings["Issuer"],
-                    ValidateAudience = true,
-                    ValidAudience = jwtSettings["Audience"],
-                    ValidateLifetime = true,
-                    ClockSkew = TimeSpan.Zero
-                };
+                // One rule set, shared with the JwtBearer handler: signature, issuer, audience and
+                // expiry all required, HS256 only, small clock allowance.
+                var validationParameters = FintechApp.Security.SecuritySetup.TokenValidation(_configuration);
 
                 var principal = tokenHandler.ValidateToken(token, validationParameters, out SecurityToken validatedToken);
                 return principal;

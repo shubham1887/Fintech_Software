@@ -107,3 +107,17 @@ function asArray(data: unknown): Record<string, unknown>[] {
   }
   return [];
 }
+
+/**
+ * The wallets switched ON for this install (Wallet/Select lists active wallets only), or `null`
+ * when the list could not be read. `null` is not "no wallets": callers must not hide anything on it.
+ */
+export async function getActiveWalletDefs(): Promise<{ walletId: number; name: string; shortName: string }[] | null> {
+  const res = await apiPost<unknown>('Wallet/Select', {}).catch(() => null);
+  if (!res || !res.ok) return null;
+  return asArray(res.data).map((r) => ({
+    walletId: Number(getField(r, 'WalletID', 'ID') ?? 0),
+    name: String(getField(r, 'Name', 'WalletName') ?? ''),
+    shortName: String(getField(r, 'ShortName') ?? ''),
+  }));
+}

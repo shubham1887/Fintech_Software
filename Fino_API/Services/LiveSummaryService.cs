@@ -40,6 +40,7 @@ namespace FintechApp.Services
         private readonly IWalletMasterService _walletMaster;
         private readonly IOutstandingService _outstanding;
         private readonly IMemoryCache _cache;
+        private readonly IUserServiceAccessService _serviceAccess;
         private readonly Logger _logger = new();
 
         /// <summary>
@@ -56,13 +57,15 @@ namespace FintechApp.Services
             IUserWalletMasterRepository userWalletRepo,
             IWalletMasterService walletMaster,
             IOutstandingService outstanding,
-            IMemoryCache cache)
+            IMemoryCache cache,
+            IUserServiceAccessService serviceAccess)
         {
             _workQueue = workQueue;
             _userWalletRepo = userWalletRepo;
             _walletMaster = walletMaster;
             _outstanding = outstanding;
             _cache = cache;
+            _serviceAccess = serviceAccess;
         }
 
         private static string CacheKey(int userId) => $"live-summary:{userId}";
@@ -184,12 +187,16 @@ namespace FintechApp.Services
                 // serve two queries at once.
                 var balances = await _userWalletRepo.GetByUserID(userId);
                 var definitions = await _walletMaster.Select();
+                // Wallets whose every service is Off for this user are not shown to them (same rule
+                // as Wallet/Select).
+                var hidden = await _serviceAccess.GetHiddenWalletIDs(userId);
 
                 var balanceByWallet = balances
                     .GroupBy(b => b.WalletID)
                     .ToDictionary(g => g.Key, g => g.First().Balance);
 
                 return definitions
+                    .Where(w => !hidden.Contains(w.WalletID))
                     .OrderBy(w => w.UISequence)
                     .ThenBy(w => w.WalletID)
                     .Select(w => new LiveWallet

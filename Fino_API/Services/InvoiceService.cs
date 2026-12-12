@@ -3,6 +3,7 @@ using FintechApp.Interfaces.Services;
 using FintechApp.Requests.Invoice;
 using FintechApp.Responses.Invoice;
 using FintechApp.StaticModels;
+using Microsoft.EntityFrameworkCore;
 using System.Text;
 
 namespace FintechApp.Services
@@ -122,14 +123,42 @@ namespace FintechApp.Services
             return (StatusType.Ok, html);
         }
 
+        /// <summary>
+        /// The whole calendar month, both ends inclusive (the transaction query compares
+        /// DateTime &lt;= to): the 1st at 00:00 to the last day at 23:59:59.9999999.
+        ///
+        /// The end used to be the last day at 00:00, so every transaction made on the month's last
+        /// day after midnight was left out of that month's invoice - and, the next month starting on
+        /// the 1st, out of every invoice.
+        /// </summary>
+        private static (DateTime from, DateTime to) MonthRange(int year, int month)
+        {
+            var from = new DateTime(year, month, 1);
+            return (from, from.AddMonths(1).AddTicks(-1));
+        }
+
+        /// <summary>
+        /// A month's SUCCESS transactions the invoice covers, as a query: the receiver's own, or for
+        /// a (super-)distributor their network's; Admin / Support every one. Dates are passed as
+        /// the callers have always passed them to GetAll (both ends inclusive).
+        /// </summary>
+        private IQueryable<FintechApp.Entities.TransactionMaster> InvoiceTransactions(
+            FintechApp.Entities.UserMaster receiver, int userId, DateTime dateFrom, DateTime dateTo)
+        {
+            var q = _transactionMasterRepository.Query(0, StatusType.Success, dateFrom, dateTo);
+            var userTypeID = receiver.UserTypeID ?? 0;
+            if (userTypeID == UserTypeID_Admin || userTypeID == UserTypeID_Support) return q;
+            if (userTypeID == UserTypeID_SuperDist) return q.Where(t => t.SuperDistributerUserID == userId);
+            if (userTypeID == UserTypeID_Dist) return q.Where(t => t.DistributerUserID == userId);
+            return q.Where(t => t.UserID == userId);
+        }
+
         private async Task<(string failure, string html)> GenerateServicewiseSaleInvoice(
             SelectByTypeRequest request, FintechApp.Entities.UserMaster receiver)
         {
-            var dateFrom = new DateTime(request.Year, request.Month, 1);
-            var dateTo = new DateTime(request.Year, request.Month, DateTime.DaysInMonth(request.Year, request.Month));
+            var (dateFrom, dateTo) = MonthRange(request.Year, request.Month);
 
             // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-            var allTxns = await _transactionMasterRepository.GetAll(0, StatusType.Success, "", dateFrom, dateTo, 1, int.MaxValue);
             var allOperators = await _operatorRepository.GetAllOperators();
             var allServices = await _serviceRepository.GetAllServices();
             var allSettings = await _invoiceSettingRepository.GetAll();
@@ -142,37 +171,45 @@ namespace FintechApp.Services
             if (settings == null || templateSetting == null || string.IsNullOrEmpty(templateSetting.Value))
                 return ("Invoice configuration not found.", string.Empty);
 
-            var userTypeID = receiver.UserTypeID ?? 0;
+            var filtered = InvoiceTransactions(receiver, request.UserID, dateFrom, dateTo);
 
-            IEnumerable<FintechApp.Entities.TransactionMaster> filtered = allTxns;
-            if (userTypeID != UserTypeID_Admin && userTypeID != UserTypeID_Support)
-            {
-                if (userTypeID == UserTypeID_SuperDist)
-                    filtered = allTxns.Where(t => t.SuperDistributerUserID == request.UserID);
-                else if (userTypeID == UserTypeID_Dist)
-                    filtered = allTxns.Where(t => t.DistributerUserID == request.UserID);
-                else
-                    filtered = allTxns.Where(t => t.UserID == request.UserID);
-            }
-
-            var grouped = filtered
+            // Summed per service IN SQL. A service's operator (which decides P2A) is the one on its
+            // most recent transaction - the first row of the group when the newest-first rows were
+            // grouped here - and the groups keep that most-recent-first order.
+            var sums = await filtered
                 .GroupBy(t => t.ServiceID)
+                .Select(g => new
+                {
+                    ServiceID = g.Key,
+                    Last = g.Max(t => t.DateTime),
+                    Qty = g.Sum(t => t.Amount),
+                    Rate = g.Sum(t => t.DebitAmount),
+                    Discount = g.Sum(t => t.RetailerCommission),
+                })
+                .ToListAsync();
+            var latestOperator = await filtered
+                .GroupBy(t => t.ServiceID)
+                .Select(g => g.OrderByDescending(t => t.DateTime).Select(t => new { t.ServiceID, t.OperatorID }).First())
+                .ToDictionaryAsync(x => x.ServiceID, x => x.OperatorID);
+
+            var grouped = sums
+                .OrderByDescending(g => g.Last)
                 .Select(g =>
                 {
-                    var firstOpID = g.First().OperatorID;
+                    var firstOpID = latestOperator.TryGetValue(g.ServiceID, out var oid) ? oid : 0;
                     var businessModel = operatorDict.TryGetValue(firstOpID, out var op) ? op.BusinessModel : string.Empty;
-                    var rate = g.Sum(t => t.DebitAmount);
+                    var rate = g.Rate;
                     var taxable = businessModel == "P2A" ? 0m : (rate * 100) / 118;
                     var cgst = Math.Round(taxable * 9 / 100, 2);
                     var sgst = Math.Round(taxable * 9 / 100, 2);
                     return new ServicewiseSaleViewModel
                     {
-                        ServiceID = g.Key,
+                        ServiceID = g.ServiceID,
                         OperatorID = firstOpID,
                         Type = businessModel,
-                        Qty = g.Sum(t => t.Amount),
+                        Qty = g.Qty,
                         Rate = rate,
-                        DiscountAmount = Math.Max(0, g.Sum(t => t.RetailerCommission)),
+                        DiscountAmount = Math.Max(0, g.Discount),
                         TaxableAmount = Math.Round(taxable, 2),
                         CGST = cgst,
                         SGST = sgst,
@@ -206,11 +243,9 @@ namespace FintechApp.Services
         private async Task<(string failure, string html)> GenerateOperatorWiseSaleInvoice(
             SelectByTypeRequest request, FintechApp.Entities.UserMaster receiver)
         {
-            var dateFrom = new DateTime(request.Year, request.Month, 1);
-            var dateTo = new DateTime(request.Year, request.Month, DateTime.DaysInMonth(request.Year, request.Month));
+            var (dateFrom, dateTo) = MonthRange(request.Year, request.Month);
 
             // Shared scoped DbContext — await sequentially (no concurrent EF queries).
-            var allTxns = await _transactionMasterRepository.GetAll(0, StatusType.Success, "", dateFrom, dateTo, 1, int.MaxValue);
             var allOperators = await _operatorRepository.GetAllOperators();
             var allSettings = await _invoiceSettingRepository.GetAll();
             var templateSetting = await _settingMasterRepository.GetByKey("SampleInvoice");
@@ -221,37 +256,37 @@ namespace FintechApp.Services
             if (settings == null || templateSetting == null || string.IsNullOrEmpty(templateSetting.Value))
                 return ("Invoice configuration not found.", string.Empty);
 
-            var userTypeID = receiver.UserTypeID ?? 0;
-
-            IEnumerable<FintechApp.Entities.TransactionMaster> filtered = allTxns;
-            if (userTypeID != UserTypeID_Admin && userTypeID != UserTypeID_Support)
-            {
-                if (userTypeID == UserTypeID_SuperDist)
-                    filtered = allTxns.Where(t => t.SuperDistributerUserID == request.UserID);
-                else if (userTypeID == UserTypeID_Dist)
-                    filtered = allTxns.Where(t => t.DistributerUserID == request.UserID);
-                else
-                    filtered = allTxns.Where(t => t.UserID == request.UserID);
-            }
-
-            var grouped = filtered
+            // Summed per operator IN SQL, groups kept most-recent-first as before.
+            var sums = await InvoiceTransactions(receiver, request.UserID, dateFrom, dateTo)
                 .GroupBy(t => t.OperatorID)
-                .Where(g => operatorDict.ContainsKey(g.Key))
+                .Select(g => new
+                {
+                    OperatorID = g.Key,
+                    Last = g.Max(t => t.DateTime),
+                    Qty = g.Sum(t => t.Amount),
+                    Rate = g.Sum(t => t.DebitAmount),
+                    Discount = g.Sum(t => t.RetailerCommission),
+                })
+                .ToListAsync();
+
+            var grouped = sums
+                .OrderByDescending(g => g.Last)
+                .Where(g => operatorDict.ContainsKey(g.OperatorID))
                 .Select(g =>
                 {
-                    var op = operatorDict[g.Key];
-                    var rate = g.Sum(t => t.DebitAmount);
+                    var op = operatorDict[g.OperatorID];
+                    var rate = g.Rate;
                     var taxable = op.BusinessModel == "P2A" ? 0m : (rate * 100) / 118;
                     var cgst = Math.Round(taxable * 9 / 100, 2);
                     var sgst = Math.Round(taxable * 9 / 100, 2);
                     return new OperatorWiseSaleViewModel
                     {
-                        OperatorID = g.Key,
+                        OperatorID = g.OperatorID,
                         OperatorName = op.OperatorName,
                         Type = op.BusinessModel,
-                        Qty = g.Sum(t => t.Amount),
+                        Qty = g.Qty,
                         Rate = rate,
-                        DiscountAmount = Math.Max(0, g.Sum(t => t.RetailerCommission)),
+                        DiscountAmount = Math.Max(0, g.Discount),
                         TaxableAmount = Math.Round(taxable, 2),
                         CGST = cgst,
                         SGST = sgst,

@@ -1,0 +1,14 @@
+{
+  "name": "fino-whatsapp-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Keeps the admin's WhatsApp linked (like WhatsApp Web) and hands messages to the Fino API over localhost.",
+  "type": "module",
+  "main": "bridge.mjs",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node bridge.mjs" },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "9.6.0"
+  }
+}

@@ -8,5 +8,8 @@ namespace FintechApp.Messages
         public const string DeletedSuccessfully = "Range wise sequence deleted successfully.";
         public const string InvalidRange = "The 'to' amount must be greater than the 'from' amount.";
         public const string OverlappingRange = "This amount range overlaps an existing range for the same operator.";
+        public const string NegativeAmount = "Amounts cannot be negative.";
+        public const string NotDmtProvider = "Only a money-transfer gateway (JaiJui, Nexmint, RabiPay or Eko) can be chosen for DMT range routing.";
+        public const string NotDmtOperator = "Only a money-transfer (DMT) operator can be used for DMT range routing.";
     }
 }

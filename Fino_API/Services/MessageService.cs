@@ -256,14 +256,31 @@ namespace FintechApp.Services
         }
 
         // Send one WhatsApp message and log it. MUST run inside a background scope (sp).
+        //
+        // From the number linked in WhatsApp Inbox when the admin chose that (WhatsApp Inbox →
+        // Connection → Automatic messages), else - or when that number is offline and fallback is
+        // on - through the WhatsApp gateway URL in Communication Setup.
         private async Task SendWhatsAppCoreAsync(IServiceProvider sp, int userId, string mobile, string whatsAppNumber,
             string message, string templateId, string type)
         {
             var sms = await GetActiveSmsMasterAsync(sp);
-            if (sms == null || string.IsNullOrWhiteSpace(sms.WhatsAppURL)) return;
-
             message = ReplaceTokens(message, await ResolveSupportNoAsync(sp));
             string number = string.IsNullOrWhiteSpace(whatsAppNumber) ? mobile : whatsAppNumber;
+
+            var via = await WhatsApp.WhatsAppSystemSettings.LoadAsync(sp.GetRequiredService<ISettingMasterRepository>());
+            if (via.UseLinked)
+            {
+                var result = await sp.GetRequiredService<IWhatsAppInboxService>().SendSystemText(number, message);
+                var log = BuildSentSms(userId, mobile, message, type, sms?.SMSMasterID ?? 0);
+                log.WhatsAppNumber = whatsAppNumber ?? string.Empty;
+                log.TemplateID = templateId ?? string.Empty;
+                log.Request = "Linked WhatsApp → " + number;
+                log.Response = result.Ok ? "Sent from the linked WhatsApp (id " + result.Data + ")" : "Linked WhatsApp failed: " + result.Message;
+                await sp.GetRequiredService<ISentSMSRepository>().Insert(log);
+                if (result.Ok || !via.FallbackToGateway) return;
+            }
+
+            if (sms == null || string.IsNullOrWhiteSpace(sms.WhatsAppURL)) return;
             if (sms.MobileWithOrWithout91 == "Yes") number = "91" + number;
 
             string url = ReplaceCI(
@@ -309,6 +326,20 @@ namespace FintechApp.Services
         {
             try
             {
+                // The test goes the way real messages go: from the linked number when chosen.
+                var via = await WhatsApp.WhatsAppSystemSettings.LoadAsync(_settingRepo);
+                if (via.UseLinked)
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    string text = ReplaceTokens(message, await ResolveSupportNoAsync(_settingRepo));
+                    var r = await scope.ServiceProvider.GetRequiredService<IWhatsAppInboxService>().SendSystemText(whatsAppNumber, text);
+                    var log = BuildSentSms(0, whatsAppNumber, text, "Testing", 0);
+                    log.Request = "Linked WhatsApp → " + whatsAppNumber;
+                    log.Response = r.Ok ? r.Message : "Linked WhatsApp failed: " + r.Message;
+                    await _sentSmsRepo.Insert(log);
+                    if (r.Ok || !via.FallbackToGateway) return log.Response;
+                }
+
                 var sms = await GetActiveSmsMasterAsync();
                 if (sms == null || string.IsNullOrWhiteSpace(sms.WhatsAppURL)) return "WhatsApp URL not active";
 

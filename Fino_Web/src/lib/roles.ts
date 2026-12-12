@@ -73,6 +73,34 @@ export const CREATABLE_ROLES: Record<number, number[]> = {
 /** The roles `roleId` may create — empty when that tier creates nobody. */
 export const creatableRoles = (roleId: number): number[] => CREATABLE_ROLES[roleId] ?? [];
 
+/**
+ * The name an account goes by on its own screens: header, menu, profile.
+ *
+ *   Admin    → "Admin". The admin account is the company itself, so it is not shown by its own name.
+ *   API user → firm name. An API user is a business integrating with us, not a person.
+ *   Others   → person name (distributor, super distributor, retailer, staff).
+ *
+ * Each falls back to the other name, then to "User", so nobody is ever shown blank.
+ * Fino_API `Helpers/PartyName.cs` names the admin the same way when another user sees it.
+ */
+export function accountName(u: { UserTypeID?: number; PersonName?: string | null; FirmName?: string | null } | null | undefined): string {
+  if (!u) return 'User';
+  if (u.UserTypeID === UserTypeCode.Admin) return 'Admin';
+  const person = u.PersonName?.trim() ?? '';
+  const firm = u.FirmName?.trim() ?? '';
+  const name = u.UserTypeID === UserTypeCode.ApiUser ? firm || person : person || firm;
+  return name || 'User';
+}
+
+/** The account's other name, shown under `accountName` — empty when it would repeat it. */
+export function accountSubName(u: { UserTypeID?: number; PersonName?: string | null; FirmName?: string | null } | null | undefined): string {
+  if (!u) return '';
+  const person = u.PersonName?.trim() ?? '';
+  const firm = u.FirmName?.trim() ?? '';
+  const sub = u.UserTypeID === UserTypeCode.ApiUser ? person : firm;
+  return sub && sub !== accountName(u) ? sub : '';
+}
+
 export const isRetailer = (id: number) => id === UserTypeCode.Retailer;
 export const isDistributorTier = (id: number) =>
   id === UserTypeCode.Distributor || id === UserTypeCode.SuperDistributor;
